@@ -1,0 +1,262 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace TrayStack.Native;
+
+/// <summary>
+/// Win32 helpers for configuring non-activating, Alt+Tab-hidden, topmost overlay windows.
+/// </summary>
+public static class WindowHelper
+{
+    private const int GWL_STYLE = -16;
+    private const int GWL_EXSTYLE = -20;
+    private const long WS_MAXIMIZEBOX = 0x00010000L;
+    private const long WS_EX_TOPMOST = 0x00000008L;
+    private const long WS_EX_TOOLWINDOW = 0x00000080L;
+    private const long WS_EX_NOACTIVATE = 0x08000000L;
+
+    private const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
+
+    private static readonly IntPtr HWND_TOPMOST = new(-1);
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_FRAMECHANGED = 0x0020;
+
+    private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+
+    private delegate void WinEventDelegate(
+        IntPtr hWinEventHook,
+        uint eventType,
+        IntPtr hwnd,
+        int idObject,
+        int idChild,
+        uint dwEventThread,
+        uint dwmsEventTime);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetWinEventHook(
+        uint eventMin,
+        uint eventMax,
+        IntPtr hmodWinEventProc,
+        WinEventDelegate lpfnWinEventProc,
+        uint idProcess,
+        uint idThread,
+        uint dwFlags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
+    private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
+    private static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    private struct MONITORINFO
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+
+    private static IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex) =>
+        IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, nIndex) : new IntPtr(GetWindowLong32(hWnd, nIndex));
+
+    private static IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr newLong) =>
+        IntPtr.Size == 8 ? SetWindowLongPtr64(hWnd, nIndex, newLong) : new IntPtr(SetWindowLong32(hWnd, nIndex, newLong.ToInt32()));
+
+    /// <summary>
+    /// Applies WS_EX_TOOLWINDOW and optionally WS_EX_NOACTIVATE so the window stays out of Alt+Tab and doesn't steal focus.
+    /// </summary>
+    public static void ConfigureDockWindowStyles(IntPtr hwnd, bool noActivate = true)
+    {
+        if (hwnd == IntPtr.Zero) return;
+
+        long exStyle = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
+        exStyle |= WS_EX_TOOLWINDOW;
+        if (noActivate)
+        {
+            exStyle |= WS_EX_NOACTIVATE;
+        }
+        SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(exStyle));
+    }
+
+    /// <summary>
+    /// Disables the window's title-bar maximize button while preserving manual resize within Min/Max bounds.
+    /// </summary>
+    public static void DisableMaximizeButton(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+
+        long style = GetWindowLongPtr(hwnd, GWL_STYLE).ToInt64();
+        style &= ~WS_MAXIMIZEBOX;
+        SetWindowLongPtr(hwnd, GWL_STYLE, new IntPtr(style));
+        SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    }
+
+    /// <summary>
+    /// Ensures the window remains in the topmost z-order without activating it.
+    /// </summary>
+    public static void EnsureTopmost(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
+    /// <summary>
+    /// Places targetHwnd directly below aboveHwnd in the z-order without activating it.
+    /// </summary>
+    public static void PlaceWindowBelow(IntPtr targetHwnd, IntPtr aboveHwnd)
+    {
+        if (targetHwnd == IntPtr.Zero || aboveHwnd == IntPtr.Zero || targetHwnd == aboveHwnd) return;
+        SetWindowPos(targetHwnd, aboveHwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
+    /// <summary>
+    /// Returns true if the current foreground window is a fullscreen app or a topmost overlay
+    /// (such as a screenshot tool) that the dock bar should yield to instead of forcing topmost.
+    /// </summary>
+    public static bool ShouldYieldToForegroundWindow(IntPtr dockHwnd)
+    {
+        IntPtr fgHwnd = GetForegroundWindow();
+        if (fgHwnd == IntPtr.Zero || fgHwnd == dockHwnd) return false;
+
+        _ = GetWindowThreadProcessId(fgHwnd, out uint fgPid);
+        if (fgPid == (uint)Environment.ProcessId) return false;
+
+        var cls = new StringBuilder(128);
+        if (GetClassName(fgHwnd, cls, cls.Capacity) > 0)
+        {
+            string className = cls.ToString();
+            if (className is "Shell_TrayWnd" or "TrayNotifyWnd" or "NotifyIconOverflowWindow"
+                or "TopLevelWindowForOverflowXamlIsland" or "Progman" or "WorkerW")
+            {
+                return false;
+            }
+        }
+
+        long exStyle = GetWindowLongPtr(fgHwnd, GWL_EXSTYLE).ToInt64();
+        if ((exStyle & WS_EX_TOPMOST) != 0)
+        {
+            return true;
+        }
+
+        if (GetWindowRect(fgHwnd, out RECT fgRect))
+        {
+            IntPtr hMonitor = MonitorFromWindow(fgHwnd, MONITOR_DEFAULTTONEAREST);
+            var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+            if (hMonitor != IntPtr.Zero && GetMonitorInfo(hMonitor, ref mi))
+            {
+                bool coversScreen = fgRect.Left <= mi.rcMonitor.Left &&
+                                    fgRect.Top <= mi.rcMonitor.Top &&
+                                    fgRect.Right >= mi.rcMonitor.Right &&
+                                    fgRect.Bottom >= mi.rcMonitor.Bottom;
+                if (coversScreen)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns the DPI scale factor (e.g., 1.0, 1.25, 1.5) for the given window handle.
+    /// </summary>
+    public static double GetDpiScale(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return 1.0;
+        uint dpi = GetDpiForWindow(hwnd);
+        return dpi > 0 ? dpi / 96.0 : 1.0;
+    }
+
+    /// <summary>
+    /// Registers a Win32 EVENT_SYSTEM_FOREGROUND hook and returns a disposable handle that unhooks it.
+    /// </summary>
+    public static IDisposable RegisterForegroundHook(Action onForegroundChanged)
+    {
+        return new ForegroundEventHook(onForegroundChanged);
+    }
+
+    private sealed class ForegroundEventHook : IDisposable
+    {
+        private readonly WinEventDelegate _delegate;
+        private IntPtr _hook;
+
+        public ForegroundEventHook(Action callback)
+        {
+            _delegate = (_, _, _, _, _, _, _) => callback();
+            _hook = SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                IntPtr.Zero,
+                _delegate,
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT);
+        }
+
+        public void Dispose()
+        {
+            if (_hook != IntPtr.Zero)
+            {
+                UnhookWinEvent(_hook);
+                _hook = IntPtr.Zero;
+            }
+        }
+    }
+}

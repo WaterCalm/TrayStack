@@ -1,0 +1,16 @@
+# Build & publish outputs
+bin/
+obj/
+dist/
+publish/
+
+# IDE & user files
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Runtime & local config
+crash.log
+config.json
