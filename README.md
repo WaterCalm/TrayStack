@@ -72,7 +72,7 @@
 
 ```powershell
 # 克隆仓库
-git clone [https://github.com/WaterCalm/TrayStack.git](https://github.com/WaterCalm/TrayStack.git)
+git clone https://github.com/WaterCalm/TrayStack.git
 cd TrayStack
 
 # 开发运行
