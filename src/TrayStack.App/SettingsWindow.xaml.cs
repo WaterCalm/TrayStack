@@ -563,7 +563,14 @@ public partial class SettingsWindow : Window
     {
         int idx = FoldersListBox.SelectedIndex;
         if (idx < 0 || idx >= _config.Folders.Count) return;
-        if (_config.Folders[idx].IsRecycleBin) return;
+        FolderStackConfig target = _config.Folders[idx];
+        if (target.Kind == DockItemKind.RecycleBin) return;
+
+        IconCacheService.DeleteCachedIcon(target.CustomIconPath);
+        foreach (AppDrawerItem app in target.Apps)
+        {
+            IconCacheService.DeleteCachedIcon(app.CustomIconPath);
+        }
 
         _config.Folders.RemoveAt(idx);
         SaveAndSyncDock();
@@ -601,7 +608,10 @@ public partial class SettingsWindow : Window
         string? file = PickIconFile("选择文件夹自定义图标");
         if (file != null)
         {
-            folder.CustomIconPath = file;
+            string? cached = IconCacheService.ImportIcon(file, folder.CustomIconPath);
+            if (cached == null) return;
+
+            folder.CustomIconPath = cached;
             SelectedFolderIconPreview.Source = ResolveItemIcon(folder);
             int idx = FoldersListBox.SelectedIndex;
             SaveAndSyncDock();
@@ -614,6 +624,7 @@ public partial class SettingsWindow : Window
         FolderStackConfig? folder = GetSelectedItem();
         if (folder == null || folder.IsRecycleBin) return;
 
+        IconCacheService.DeleteCachedIcon(folder.CustomIconPath);
         folder.CustomIconPath = null;
         SelectedFolderIconPreview.Source = ResolveItemIcon(folder);
         int idx = FoldersListBox.SelectedIndex;
@@ -655,7 +666,10 @@ public partial class SettingsWindow : Window
         string? file = PickIconFile("选择回收站空状态图标");
         if (file != null)
         {
-            _config.RecycleBin.CustomEmptyIconPath = file;
+            string? cached = IconCacheService.ImportIcon(file, _config.RecycleBin.CustomEmptyIconPath);
+            if (cached == null) return;
+
+            _config.RecycleBin.CustomEmptyIconPath = cached;
             RecycleEmptyIconPreview.Source = ResolveRecycleIcon(isEmpty: true);
             SaveAndSyncDock();
         }
@@ -663,6 +677,7 @@ public partial class SettingsWindow : Window
 
     private void ResetRecycleEmptyIcon_Click(object sender, RoutedEventArgs e)
     {
+        IconCacheService.DeleteCachedIcon(_config.RecycleBin.CustomEmptyIconPath);
         _config.RecycleBin.CustomEmptyIconPath = null;
         RecycleEmptyIconPreview.Source = ResolveRecycleIcon(isEmpty: true);
         SaveAndSyncDock();
@@ -673,7 +688,10 @@ public partial class SettingsWindow : Window
         string? file = PickIconFile("选择回收站满状态图标");
         if (file != null)
         {
-            _config.RecycleBin.CustomFullIconPath = file;
+            string? cached = IconCacheService.ImportIcon(file, _config.RecycleBin.CustomFullIconPath);
+            if (cached == null) return;
+
+            _config.RecycleBin.CustomFullIconPath = cached;
             RecycleFullIconPreview.Source = ResolveRecycleIcon(isEmpty: false);
             int idx = FoldersListBox.SelectedIndex;
             SaveAndSyncDock();
@@ -683,6 +701,7 @@ public partial class SettingsWindow : Window
 
     private void ResetRecycleFullIcon_Click(object sender, RoutedEventArgs e)
     {
+        IconCacheService.DeleteCachedIcon(_config.RecycleBin.CustomFullIconPath);
         _config.RecycleBin.CustomFullIconPath = null;
         RecycleFullIconPreview.Source = ResolveRecycleIcon(isEmpty: false);
         int idx = FoldersListBox.SelectedIndex;
@@ -742,7 +761,10 @@ public partial class SettingsWindow : Window
         string? file = PickIconFile("选择软件分组图标");
         if (file != null)
         {
-            group.CustomIconPath = file;
+            string? cached = IconCacheService.ImportIcon(file, group.CustomIconPath);
+            if (cached == null) return;
+
+            group.CustomIconPath = cached;
             AppGroupIconPreview.Source = ResolveItemIcon(group);
             int idx = FoldersListBox.SelectedIndex;
             SaveAndSyncDock();
@@ -755,6 +777,7 @@ public partial class SettingsWindow : Window
         FolderStackConfig? group = GetSelectedItem();
         if (group == null || group.Kind != DockItemKind.AppGroup) return;
 
+        IconCacheService.DeleteCachedIcon(group.CustomIconPath);
         group.CustomIconPath = null;
         AppGroupIconPreview.Source = ResolveItemIcon(group);
         int idx = FoldersListBox.SelectedIndex;
@@ -1025,7 +1048,10 @@ public partial class SettingsWindow : Window
         string? file = PickIconFile("选择快捷小工具图标");
         if (file != null)
         {
-            item.CustomIconPath = file;
+            string? cached = IconCacheService.ImportIcon(file, item.CustomIconPath);
+            if (cached == null) return;
+
+            item.CustomIconPath = cached;
             QuickActionIconPreview.Source = ResolveItemIcon(item);
             int idx = FoldersListBox.SelectedIndex;
             SaveAndSyncDock();
@@ -1038,6 +1064,7 @@ public partial class SettingsWindow : Window
         FolderStackConfig? item = GetSelectedItem();
         if (item == null || item.Kind != DockItemKind.QuickAction) return;
 
+        IconCacheService.DeleteCachedIcon(item.CustomIconPath);
         item.CustomIconPath = null;
         QuickActionIconPreview.Source = ResolveItemIcon(item);
         int idx = FoldersListBox.SelectedIndex;

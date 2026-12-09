@@ -74,8 +74,13 @@ public partial class StackFlyout : Window
     private readonly StackFlyout? _parentFlyout;
     private readonly IntPtr _dockBarHwnd;
     private readonly Action? _onHoverChanged;
+    private readonly Rect _parentTriggerScreenRectPx;
     private readonly DispatcherTimer _hoverExpandTimer;
+    private readonly DispatcherTimer? _autoCloseTimer;
+    private readonly DispatcherTimer? _cascadeMonitorTimer;
 
+    private IDisposable? _globalMouseHook;
+    private DateTime? _outsideSinceUtc;
     private IntPtr _hwnd;
     private StackFlyout? _childFlyout;
     private StackItemViewModel? _pendingHoverItem;
@@ -98,7 +103,8 @@ public partial class StackFlyout : Window
         int depth = 0,
         StackFlyout? parentFlyout = null,
         IntPtr dockBarHwnd = default,
-        Action? onHoverChanged = null)
+        Action? onHoverChanged = null,
+        Rect parentTriggerScreenRectPx = default)
     {
         InitializeComponent();
 
@@ -110,6 +116,7 @@ public partial class StackFlyout : Window
         _parentFlyout = parentFlyout;
         _dockBarHwnd = dockBarHwnd;
         _onHoverChanged = onHoverChanged;
+        _parentTriggerScreenRectPx = parentTriggerScreenRectPx;
 
         TitleText.Text = !string.IsNullOrWhiteSpace(folderConfig.DisplayName)
             ? folderConfig.DisplayName
@@ -123,16 +130,45 @@ public partial class StackFlyout : Window
         };
         _hoverExpandTimer.Tick += HoverExpandTimer_Tick;
 
+        if (_depth >= 1)
+        {
+            _autoCloseTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(350)
+            };
+            _autoCloseTimer.Tick += AutoCloseTimer_Tick;
+        }
+        else
+        {
+            _cascadeMonitorTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(100)
+            };
+            _cascadeMonitorTimer.Tick += CascadeMonitorTimer_Tick;
+        }
+
         ApplyViewModeAndViewportHeight();
         UpdateQuickSortLabel();
 
         SizeChanged += Window_SizeChanged;
         Activated += (_, _) => EnforceBelowDockBar();
-        MouseEnter += (_, _) => _onHoverChanged?.Invoke();
-        MouseLeave += (_, _) => _onHoverChanged?.Invoke();
+        MouseEnter += (_, _) =>
+        {
+            CancelAutoCloseChain();
+            _onHoverChanged?.Invoke();
+        };
+        MouseLeave += (_, _) =>
+        {
+            ScheduleAutoClose();
+            _onHoverChanged?.Invoke();
+        };
         Closed += (_, _) =>
         {
             _hoverExpandTimer.Stop();
+            _autoCloseTimer?.Stop();
+            _cascadeMonitorTimer?.Stop();
+            _globalMouseHook?.Dispose();
+            _globalMouseHook = null;
             ItemsList.ItemsSource = null;
             _pressedItem = null;
             _pendingHoverItem = null;
@@ -144,6 +180,112 @@ public partial class StackFlyout : Window
             }
         };
         LoadItems();
+    }
+
+    private void EnsureGlobalMouseHook()
+    {
+        if (_depth != 0 || _globalMouseHook != null) return;
+        _globalMouseHook = WindowHelper.RegisterGlobalMouseDownHook((px, py) =>
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, () => HandleGlobalMouseDown(px, py));
+        });
+    }
+
+    private void HandleGlobalMouseDown(int px, int py)
+    {
+        if (_isClosing || _isDraggingOut) return;
+        if (WindowHelper.IsPointInWindow(_dockBarHwnd, px, py) || IsCursorInSelfOrDescendant(px, py))
+        {
+            return;
+        }
+        CloseCascadeChain();
+    }
+
+    private void CascadeMonitorTimer_Tick(object? sender, EventArgs e)
+    {
+        if (_depth != 0 || _isClosing || _childFlyout == null)
+        {
+            _cascadeMonitorTimer?.Stop();
+            return;
+        }
+
+        var (px, py) = WindowHelper.GetCursorPositionPx();
+
+        var chain = new List<StackFlyout>();
+        StackFlyout? cur = _childFlyout;
+        while (cur != null)
+        {
+            chain.Add(cur);
+            cur = cur._childFlyout;
+        }
+
+        DateTime now = DateTime.UtcNow;
+        for (int i = chain.Count - 1; i >= 0; i--)
+        {
+            StackFlyout child = chain[i];
+            if (child._isClosing) continue;
+
+            bool inSafeZone = child.IsCursorInSelfOrDescendant(px, py) ||
+                              (!child._parentTriggerScreenRectPx.IsEmpty && child._parentTriggerScreenRectPx.Contains(px, py));
+
+            if (inSafeZone)
+            {
+                child._outsideSinceUtc = null;
+            }
+            else
+            {
+                child._outsideSinceUtc ??= now;
+                if ((now - child._outsideSinceUtc.Value).TotalMilliseconds >= 350)
+                {
+                    child.SafeClose();
+                }
+            }
+        }
+
+        if (_childFlyout == null)
+        {
+            _cascadeMonitorTimer?.Stop();
+        }
+    }
+
+    public void ScheduleAutoClose()
+    {
+        if (_depth >= 1 && !_isClosing && _autoCloseTimer != null)
+        {
+            _outsideSinceUtc ??= DateTime.UtcNow;
+            _autoCloseTimer.Stop();
+            _autoCloseTimer.Start();
+        }
+    }
+
+    public void CancelAutoCloseChain()
+    {
+        _outsideSinceUtc = null;
+        _autoCloseTimer?.Stop();
+        _parentFlyout?.CancelAutoCloseChain();
+    }
+
+    private bool IsCursorInSelfOrDescendant(int px, int py)
+    {
+        if (_isClosing || !IsVisible) return false;
+        if (WindowHelper.IsPointInWindow(_hwnd, px, py)) return true;
+        return _childFlyout != null && _childFlyout.IsCursorInSelfOrDescendant(px, py);
+    }
+
+    private void AutoCloseTimer_Tick(object? sender, EventArgs e)
+    {
+        _autoCloseTimer?.Stop();
+        if (_depth < 1 || _isClosing) return;
+
+        var (px, py) = WindowHelper.GetCursorPositionPx();
+
+        if (IsCursorInSelfOrDescendant(px, py) ||
+            (!_parentTriggerScreenRectPx.IsEmpty && _parentTriggerScreenRectPx.Contains(px, py)))
+        {
+            return;
+        }
+
+        SafeClose();
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -221,6 +363,7 @@ public partial class StackFlyout : Window
             Activate();
         }
         EnforceBelowDockBar();
+        EnsureGlobalMouseHook();
     }
 
     /// <summary>
@@ -252,6 +395,7 @@ public partial class StackFlyout : Window
             Activate();
         }
         EnforceBelowDockBar();
+        EnsureGlobalMouseHook();
     }
 
     /// <summary>
@@ -306,6 +450,7 @@ public partial class StackFlyout : Window
             Activate();
         }
         EnforceBelowDockBar();
+        EnsureGlobalMouseHook();
     }
 
     private void Window_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -624,6 +769,17 @@ public partial class StackFlyout : Window
                 MaxItemsOverride = _folderConfig.MaxItemsOverride
             };
 
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            double dpi = WindowHelper.GetDpiScale(hwnd);
+            Point topLeftPx = container.PointToScreen(new Point(0, 0));
+            Point bottomRightPx = container.PointToScreen(new Point(container.ActualWidth, container.ActualHeight));
+            var triggerRectPx = new Rect(topLeftPx, bottomRightPx);
+            var itemRectDip = new Rect(
+                topLeftPx.X / dpi,
+                topLeftPx.Y / dpi,
+                container.ActualWidth,
+                container.ActualHeight);
+
             _childFlyout = new StackFlyout(
                 childConfig,
                 _appConfig,
@@ -632,20 +788,13 @@ public partial class StackFlyout : Window
                 _depth + 1,
                 this,
                 _dockBarHwnd,
-                _onHoverChanged);
+                _onHoverChanged,
+                triggerRectPx);
 
             _childFlyout.Closed += (_, _) => _childFlyout = null;
 
-            IntPtr hwnd = new WindowInteropHelper(this).Handle;
-            double dpi = WindowHelper.GetDpiScale(hwnd);
-            Point topLeftPx = container.PointToScreen(new Point(0, 0));
-            var itemRectDip = new Rect(
-                topLeftPx.X / dpi,
-                topLeftPx.Y / dpi,
-                container.ActualWidth,
-                container.ActualHeight);
-
             _childFlyout.ShowCascadedBeside(itemRectDip, showActivated);
+            GetRootFlyout()._cascadeMonitorTimer?.Start();
         }
         finally
         {
@@ -675,8 +824,30 @@ public partial class StackFlyout : Window
         }
     }
 
+    private void Window_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject dep)
+        {
+            DependencyObject? cur = dep;
+            while (cur != null && !ReferenceEquals(cur, ItemsList))
+            {
+                cur = VisualTreeHelper.GetParent(cur);
+            }
+            if (cur == null)
+            {
+                CloseChildChain();
+            }
+        }
+    }
+
+    private void Window_DragEnter(object sender, DragEventArgs e)
+    {
+        CancelAutoCloseChain();
+    }
+
     private void Window_DragOver(object sender, DragEventArgs e)
     {
+        CancelAutoCloseChain();
         if (_folderConfig.Kind == DockItemKind.Folder && e.Data.GetDataPresent(DataFormats.FileDrop))
         {
             e.Effects = DragDropEffects.Move;
@@ -691,6 +862,7 @@ public partial class StackFlyout : Window
     private void Window_DragLeave(object sender, DragEventArgs e)
     {
         ClearDragHighlight();
+        ScheduleAutoClose();
     }
 
     private void Window_Drop(object sender, DragEventArgs e)
@@ -731,12 +903,16 @@ public partial class StackFlyout : Window
                 {
                     OpenChildFlyout(item, container, showActivated: false);
                 }
+                else
+                {
+                    _childFlyout.CancelAutoCloseChain();
+                }
             }
         }
         else
         {
             ClearDragHighlight();
-            CloseChildChain();
+            _childFlyout?.ScheduleAutoClose();
         }
 
         e.Handled = true;
@@ -778,6 +954,7 @@ public partial class StackFlyout : Window
         _hoverExpandTimer.Stop();
         _pendingHoverItem = null;
         _pendingHoverContainer = null;
+        _childFlyout?.ScheduleAutoClose();
     }
 
     private void ItemsList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -825,11 +1002,19 @@ public partial class StackFlyout : Window
 
                 if (hoveredItem != null && hoveredItem.IsDirectory && hoveredContainer != null)
                 {
-                    _hoverExpandTimer.Start();
+                    if (_childFlyout != null &&
+                        string.Equals(_childFlyout._folderConfig.FolderPath, hoveredItem.FullPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _childFlyout.CancelAutoCloseChain();
+                    }
+                    else
+                    {
+                        _hoverExpandTimer.Start();
+                    }
                 }
-                else if (hoveredItem != null && !hoveredItem.IsDirectory)
+                else
                 {
-                    CloseChildChain();
+                    _childFlyout?.ScheduleAutoClose();
                 }
             }
         }

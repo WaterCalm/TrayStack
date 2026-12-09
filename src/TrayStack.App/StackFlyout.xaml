@@ -15,9 +15,11 @@
         TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="ClearType"
         AllowDrop="True"
+        DragEnter="Window_DragEnter"
         DragOver="Window_DragOver"
         DragLeave="Window_DragLeave"
         Drop="Window_Drop"
+        PreviewMouseLeftButtonDown="Window_PreviewMouseLeftButtonDown"
         Deactivated="Window_Deactivated">
 
     <Window.Resources>

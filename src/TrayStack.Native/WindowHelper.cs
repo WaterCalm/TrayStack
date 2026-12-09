@@ -27,6 +27,34 @@ public static class WindowHelper
 
     private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
     private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+    private const int WH_MOUSE_LL = 14;
+    private const int WM_LBUTTONDOWN = 0x0201;
+    private const int WM_RBUTTONDOWN = 0x0204;
+
+    private delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSLLHOOKSTRUCT
+    {
+        public POINT pt;
+        public uint mouseData;
+        public uint flags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr GetModuleHandle(string? lpModuleName);
 
     private delegate void WinEventDelegate(
         IntPtr hWinEventHook,
@@ -86,6 +114,17 @@ public static class WindowHelper
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out POINT lpPoint);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
 
     [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
@@ -166,6 +205,23 @@ public static class WindowHelper
     }
 
     /// <summary>
+    /// Returns the current global cursor position in physical screen pixels.
+    /// </summary>
+    public static (int X, int Y) GetCursorPositionPx()
+    {
+        return GetCursorPos(out POINT pt) ? (pt.X, pt.Y) : (0, 0);
+    }
+
+    /// <summary>
+    /// Returns true if the given physical screen coordinate lies inside the window's bounds.
+    /// </summary>
+    public static bool IsPointInWindow(IntPtr hwnd, int x, int y)
+    {
+        if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out RECT rect)) return false;
+        return x >= rect.Left && x <= rect.Right && y >= rect.Top && y <= rect.Bottom;
+    }
+
+    /// <summary>
     /// Returns true if the current foreground window is a fullscreen app or a topmost overlay
     /// (such as a screenshot tool) that the dock bar should yield to instead of forcing topmost.
     /// </summary>
@@ -230,6 +286,54 @@ public static class WindowHelper
     public static IDisposable RegisterForegroundHook(Action onForegroundChanged)
     {
         return new ForegroundEventHook(onForegroundChanged);
+    }
+
+    /// <summary>
+    /// Registers a temporary WH_MOUSE_LL hook that reports global left/right mouse-down coordinates in screen pixels.
+    /// </summary>
+    public static IDisposable RegisterGlobalMouseDownHook(Action<int, int> onMouseDownPx)
+    {
+        return new GlobalMouseDownHook(onMouseDownPx);
+    }
+
+    private sealed class GlobalMouseDownHook : IDisposable
+    {
+        private readonly LowLevelMouseProc _proc;
+        private readonly Action<int, int> _callback;
+        private IntPtr _hook;
+
+        public GlobalMouseDownHook(Action<int, int> callback)
+        {
+            _callback = callback;
+            _proc = HookCallback;
+            using Process curProcess = Process.GetCurrentProcess();
+            using ProcessModule? curModule = curProcess.MainModule;
+            IntPtr hMod = curModule != null ? GetModuleHandle(curModule.ModuleName) : IntPtr.Zero;
+            _hook = SetWindowsHookEx(WH_MOUSE_LL, _proc, hMod, 0);
+        }
+
+        private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0)
+            {
+                int msg = wParam.ToInt32();
+                if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN)
+                {
+                    var info = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
+                    _callback(info.pt.X, info.pt.Y);
+                }
+            }
+            return CallNextHookEx(_hook, nCode, wParam, lParam);
+        }
+
+        public void Dispose()
+        {
+            if (_hook != IntPtr.Zero)
+            {
+                UnhookWindowsHookEx(_hook);
+                _hook = IntPtr.Zero;
+            }
+        }
     }
 
     private sealed class ForegroundEventHook : IDisposable

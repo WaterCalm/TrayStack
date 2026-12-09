@@ -173,26 +173,38 @@ public static class ShellHelper
     }
 
     /// <summary>
+    /// Resolves a relative or absolute icon path against AppContext.BaseDirectory.
+    /// </summary>
+    public static string ResolveIconPath(string iconPath)
+    {
+        if (string.IsNullOrWhiteSpace(iconPath)) return string.Empty;
+        return Path.IsPathRooted(iconPath)
+            ? iconPath
+            : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, iconPath));
+    }
+
+    /// <summary>
     /// Loads a custom icon from a local .ico, .png, or .exe file as a frozen high-resolution ImageSource.
+    /// Supports both relative paths (e.g., icons/{guid}.png) and legacy absolute paths.
     /// </summary>
     public static ImageSource? LoadCustomIcon(string iconPath)
     {
-        if (string.IsNullOrWhiteSpace(iconPath) || !File.Exists(iconPath))
+        string resolvedPath = ResolveIconPath(iconPath);
+        if (string.IsNullOrWhiteSpace(resolvedPath) || !File.Exists(resolvedPath))
         {
             return null;
         }
 
-        string ext = Path.GetExtension(iconPath).ToLowerInvariant();
+        string ext = Path.GetExtension(resolvedPath).ToLowerInvariant();
         if (ext is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".ico")
         {
             try
             {
                 var decoder = BitmapDecoder.Create(
-                    new Uri(iconPath, UriKind.Absolute),
+                    new Uri(resolvedPath, UriKind.Absolute),
                     BitmapCreateOptions.PreservePixelFormat,
                     BitmapCacheOption.OnLoad);
 
-                // For .ico files with multiple frames, pick the largest crisp frame.
                 BitmapFrame? bestFrame = decoder.Frames
                     .OrderByDescending(f => f.PixelWidth * f.PixelHeight)
                     .FirstOrDefault();
@@ -209,7 +221,46 @@ public static class ShellHelper
             }
         }
 
-        return GetIcon(iconPath, isDirectory: false, largeIcon: true);
+        return GetIcon(resolvedPath, isDirectory: false, largeIcon: true);
+    }
+
+    /// <summary>
+    /// Converts a source icon/image/exe into a standard PNG file capped at maxSize x maxSize pixels.
+    /// </summary>
+    public static bool SaveIconAsPng(string sourcePath, string destPngPath, int maxSize = 128)
+    {
+        if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath)) return false;
+
+        ImageSource? loaded = LoadCustomIcon(sourcePath);
+        if (loaded is not BitmapSource bitmap) return false;
+
+        try
+        {
+            BitmapSource output = bitmap;
+            if (bitmap.PixelWidth > maxSize || bitmap.PixelHeight > maxSize)
+            {
+                double scale = Math.Min((double)maxSize / bitmap.PixelWidth, (double)maxSize / bitmap.PixelHeight);
+                var scaled = new TransformedBitmap(bitmap, new ScaleTransform(scale, scale));
+                scaled.Freeze();
+                output = scaled;
+            }
+
+            string? dir = Path.GetDirectoryName(destPngPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(output));
+            using FileStream fs = File.Create(destPngPath);
+            encoder.Save(fs);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     /// <summary>

@@ -39,15 +39,11 @@
                           Header="清空回收站"
                           Visibility="Collapsed"
                           Click="EmptyRecycleBin_Click"/>
-                <Separator x:Name="EmptyRecycleBinSeparator"
-                           Visibility="Collapsed"
-                           Margin="4,2"
-                           Background="#2AFFFFFF"/>
-                <MenuItem Header="设置" Click="OpenSettings_Click"/>
-                <MenuItem Header="打开配置文件目录" Click="OpenConfigDir_Click"/>
-                <MenuItem Header="关于" Click="About_Click"/>
-                <Separator Margin="4,2" Background="#2AFFFFFF"/>
-                <MenuItem Header="退出程序" Click="ExitApp_Click"/>
+                <MenuItem x:Name="SettingsMenuItem" Header="设置" Click="OpenSettings_Click"/>
+                <MenuItem x:Name="OpenConfigDirMenuItem" Header="打开配置文件目录" Click="OpenConfigDir_Click"/>
+                <MenuItem x:Name="AboutMenuItem" Header="关于" Click="About_Click"/>
+                <Separator x:Name="GeneralMenuSeparator" Margin="4,2" Background="#2AFFFFFF"/>
+                <MenuItem x:Name="ExitMenuItem" Header="退出程序" Click="ExitApp_Click"/>
             </ContextMenu>
         </Grid.ContextMenu>
         <Grid VerticalAlignment="Bottom"

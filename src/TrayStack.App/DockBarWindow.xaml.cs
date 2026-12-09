@@ -25,6 +25,7 @@ public partial class DockBarWindow : Window
     private readonly Action _openSettingsAction;
     private readonly DispatcherTimer _statusTimer;
     private readonly DispatcherTimer _topmostTimer;
+    private readonly DispatcherTimer _hoverSwitchTimer;
 
     private IntPtr _hwnd;
     private IDisposable? _foregroundHook;
@@ -38,6 +39,7 @@ public partial class DockBarWindow : Window
     private StackFlyout? _flyout;
     private string? _openFlyoutFolderId;
     private DateTime _flyoutClosedUtc = DateTime.MinValue;
+    private (FolderStackConfig Config, Border Slot)? _pendingSwitchTarget;
     private bool _isContextMenuOpen;
     private bool _isExternalDragOver;
 
@@ -74,6 +76,12 @@ public partial class DockBarWindow : Window
             Interval = TimeSpan.FromMilliseconds(150)
         };
         _topmostTimer.Tick += (_, _) => TryEnsureTopmost();
+
+        _hoverSwitchTimer = new DispatcherTimer(DispatcherPriority.Normal)
+        {
+            Interval = TimeSpan.FromMilliseconds(70)
+        };
+        _hoverSwitchTimer.Tick += HoverSwitchTimer_Tick;
 
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         StateChanged += OnWindowStateChanged;
@@ -278,10 +286,12 @@ public partial class DockBarWindow : Window
                 AnimateScale(scale, _config.HoverZoomScale, 130);
             }
             ShowHoverLabel(slot, displayName);
+            ScheduleHoverSwitch(folder, slot);
         };
 
         slot.MouseLeave += (_, _) =>
         {
+            CancelHoverSwitch(slot);
             slot.Background = new SolidColorBrush(Color.FromArgb(0x01, 0x00, 0x00, 0x00));
             if (_config.HoverZoomEnabled)
             {
@@ -460,10 +470,12 @@ public partial class DockBarWindow : Window
             slot.Background = GetHoverHighlightBrush();
             if (_config.HoverZoomEnabled) AnimateScale(scale, _config.HoverZoomScale, 130);
             ShowHoverLabel(slot, displayName);
+            ScheduleHoverSwitch(group, slot);
         };
 
         slot.MouseLeave += (_, _) =>
         {
+            CancelHoverSwitch(slot);
             slot.Background = new SolidColorBrush(Color.FromArgb(0x01, 0x00, 0x00, 0x00));
             if (_config.HoverZoomEnabled) AnimateScale(scale, 1.0, 150);
             HideHoverLabel();
@@ -906,9 +918,14 @@ public partial class DockBarWindow : Window
         bool hitRecycleBin = e.OriginalSource is DependencyObject dep &&
                              (ReferenceEquals(dep, RecycleBinSlot) || RecycleBinSlot.IsAncestorOf(dep));
 
-        Visibility recycleVisibility = hitRecycleBin ? Visibility.Visible : Visibility.Collapsed;
-        EmptyRecycleBinMenuItem.Visibility = recycleVisibility;
-        EmptyRecycleBinSeparator.Visibility = recycleVisibility;
+        EmptyRecycleBinMenuItem.Visibility = hitRecycleBin ? Visibility.Visible : Visibility.Collapsed;
+
+        Visibility regularVisibility = hitRecycleBin ? Visibility.Collapsed : Visibility.Visible;
+        SettingsMenuItem.Visibility = regularVisibility;
+        OpenConfigDirMenuItem.Visibility = regularVisibility;
+        AboutMenuItem.Visibility = regularVisibility;
+        GeneralMenuSeparator.Visibility = Visibility.Visible;
+        ExitMenuItem.Visibility = Visibility.Visible;
 
         WindowHelper.SetForegroundWindow(_hwnd);
     }
@@ -970,6 +987,40 @@ public partial class DockBarWindow : Window
     #endregion
 
     #region Folder Stack Flyouts
+
+    private void ScheduleHoverSwitch(FolderStackConfig item, Border slot)
+    {
+        if (_flyout == null || !_flyout.IsVisible || _isExternalDragOver || _openFlyoutFolderId == item.Id)
+        {
+            return;
+        }
+
+        _pendingSwitchTarget = (item, slot);
+        _hoverSwitchTimer.Stop();
+        _hoverSwitchTimer.Start();
+    }
+
+    private void CancelHoverSwitch(Border slot)
+    {
+        if (_pendingSwitchTarget is { } target && ReferenceEquals(target.Slot, slot))
+        {
+            _hoverSwitchTimer.Stop();
+            _pendingSwitchTarget = null;
+        }
+    }
+
+    private void HoverSwitchTimer_Tick(object? sender, EventArgs e)
+    {
+        _hoverSwitchTimer.Stop();
+        if (_pendingSwitchTarget is not { } target) return;
+        _pendingSwitchTarget = null;
+
+        if (_flyout == null || !_flyout.IsVisible || _isExternalDragOver) return;
+        if (!target.Slot.IsMouseOver || _openFlyoutFolderId == target.Config.Id) return;
+
+        HideHoverLabel();
+        OpenFolderFlyout(target.Config, target.Slot, showActivated: true);
+    }
 
     private void ToggleFolderFlyout(FolderStackConfig folder, Border anchorSlot)
     {
