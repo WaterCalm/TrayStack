@@ -45,7 +45,7 @@ public partial class DockBarWindow : Window
 
     public event Action<double>? HorizontalOffsetChanged;
 
-    private bool ShouldPauseTopmost => _isContextMenuOpen || (_flyout != null && _flyout.IsVisible);
+    private bool ShouldPauseTopmost => _isContextMenuOpen || StackFlyout.IsAnyShellMenuOpen || (_flyout != null && _flyout.IsVisible);
 
     public DockBarWindow(
         ConfigService configService,
@@ -308,7 +308,7 @@ public partial class DockBarWindow : Window
             {
                 suppressNextMouseUp = true;
                 HideHoverLabel();
-                _flyout?.CloseCascadeChain();
+                _flyout?.CloseCascadeChain("DoubleClickTaskbarFolder");
                 try
                 {
                     if (Directory.Exists(folder.FolderPath))
@@ -719,7 +719,11 @@ public partial class DockBarWindow : Window
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
     {
-        Dispatcher.BeginInvoke(UpdateAnchorPosition);
+        Dispatcher.BeginInvoke(() =>
+        {
+            _flyout?.CloseCascadeChain("DisplaySettingsChanged");
+            UpdateAnchorPosition();
+        });
     }
 
     private void OnWindowClosed(object? sender, EventArgs e)
@@ -1027,7 +1031,7 @@ public partial class DockBarWindow : Window
         if (_flyout != null && _flyout.IsVisible)
         {
             bool sameFolder = _openFlyoutFolderId == folder.Id;
-            _flyout.CloseCascadeChain();
+            _flyout.CloseCascadeChain("ToggleFolderFlyout");
             if (sameFolder) return;
         }
 
@@ -1041,7 +1045,7 @@ public partial class DockBarWindow : Window
 
     private void OpenFolderFlyout(FolderStackConfig folder, Border anchorSlot, bool showActivated)
     {
-        _flyout?.CloseCascadeChain();
+        _flyout?.CloseCascadeChain("OpenFolderFlyout");
 
         _openFlyoutFolderId = folder.Id;
         _flyout = new StackFlyout(
@@ -1050,7 +1054,8 @@ public partial class DockBarWindow : Window
             _configService,
             _folderStackService,
             dockBarHwnd: _hwnd,
-            onHoverChanged: () => UpdateFloatingOpacity(immediate: false));
+            onHoverChanged: () => UpdateFloatingOpacity(immediate: false),
+            onRecycleBinChanged: () => RefreshRecycleBinIcon(force: true));
         _flyout.Closed += (_, _) =>
         {
             _flyoutClosedUtc = DateTime.UtcNow;

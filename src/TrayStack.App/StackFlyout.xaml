@@ -20,7 +20,7 @@
         DragLeave="Window_DragLeave"
         Drop="Window_Drop"
         PreviewMouseLeftButtonDown="Window_PreviewMouseLeftButtonDown"
-        Deactivated="Window_Deactivated">
+        PreviewKeyDown="Window_PreviewKeyDown">
 
     <Window.Resources>
         <!-- Minimalist thin ScrollBar -->
@@ -230,67 +230,71 @@
                     </Grid>
                 </Border>
 
-                <!-- File List / Grid -->
-                <ListBox x:Name="ItemsList"
-                         Grid.Row="1"
-                         MaxHeight="400"
-                         Margin="6"
-                         Background="Transparent"
-                         BorderThickness="0"
-                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                         ScrollViewer.VerticalScrollBarVisibility="Auto"
-                         VirtualizingPanel.IsVirtualizing="True"
-                         VirtualizingPanel.VirtualizationMode="Recycling"
-                         AllowDrop="True"
-                         DragEnter="ItemsList_DragOver"
-                         DragOver="ItemsList_DragOver"
-                         DragLeave="ItemsList_DragLeave"
-                         Drop="ItemsList_Drop"
-                         PreviewMouseLeftButtonDown="ItemsList_PreviewMouseLeftButtonDown"
-                         PreviewMouseMove="ItemsList_PreviewMouseMove"
-                         PreviewMouseLeftButtonUp="ItemsList_PreviewMouseLeftButtonUp"
-                         MouseLeave="ItemsList_MouseLeave">
-                    <ListBox.ItemContainerStyle>
-                        <Style TargetType="ListBoxItem">
-                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-                            <Setter Property="Padding" Value="8,6"/>
-                            <Setter Property="Margin" Value="1"/>
-                            <Setter Property="Background" Value="Transparent"/>
-                            <Setter Property="Cursor" Value="Hand"/>
-                            <Setter Property="Template">
-                                <Setter.Value>
-                                    <ControlTemplate TargetType="ListBoxItem">
-                                        <Border x:Name="ItemBg"
-                                                Background="{TemplateBinding Background}"
-                                                CornerRadius="7"
-                                                Padding="{TemplateBinding Padding}">
-                                            <ContentPresenter/>
-                                        </Border>
-                                        <ControlTemplate.Triggers>
-                                            <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="ItemBg" Property="Background" Value="#1EFFFFFF"/>
-                                            </Trigger>
-                                            <Trigger Property="IsSelected" Value="True">
-                                                <Setter TargetName="ItemBg" Property="Background" Value="#28FFFFFF"/>
-                                            </Trigger>
-                                        </ControlTemplate.Triggers>
-                                    </ControlTemplate>
-                                </Setter.Value>
-                            </Setter>
-                        </Style>
-                    </ListBox.ItemContainerStyle>
-                </ListBox>
+                <!-- File List / Grid + Empty State Area -->
+                <Grid x:Name="ContentAreaGrid"
+                      Grid.Row="1"
+                      Background="Transparent"
+                      MouseRightButtonUp="ContentArea_MouseRightButtonUp">
+                    <ListBox x:Name="ItemsList"
+                             MaxHeight="400"
+                             Margin="6"
+                             Background="Transparent"
+                             BorderThickness="0"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto"
+                             VirtualizingPanel.IsVirtualizing="True"
+                             VirtualizingPanel.VirtualizationMode="Recycling"
+                             AllowDrop="True"
+                             DragEnter="ItemsList_DragOver"
+                             DragOver="ItemsList_DragOver"
+                             DragLeave="ItemsList_DragLeave"
+                             Drop="ItemsList_Drop"
+                             PreviewMouseLeftButtonDown="ItemsList_PreviewMouseLeftButtonDown"
+                             PreviewMouseMove="ItemsList_PreviewMouseMove"
+                             PreviewMouseLeftButtonUp="ItemsList_PreviewMouseLeftButtonUp"
+                             MouseLeave="ItemsList_MouseLeave">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="Padding" Value="8,6"/>
+                                <Setter Property="Margin" Value="1"/>
+                                <Setter Property="Background" Value="Transparent"/>
+                                <Setter Property="Cursor" Value="Hand"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem">
+                                            <Border x:Name="ItemBg"
+                                                    Background="{TemplateBinding Background}"
+                                                    CornerRadius="7"
+                                                    Padding="{TemplateBinding Padding}">
+                                                <ContentPresenter/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="ItemBg" Property="Background" Value="#1EFFFFFF"/>
+                                                </Trigger>
+                                                <Trigger Property="IsSelected" Value="True">
+                                                    <Setter TargetName="ItemBg" Property="Background" Value="#28FFFFFF"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                    </ListBox>
 
-                <!-- Empty State -->
-                <TextBlock x:Name="EmptyText"
-                           Grid.Row="1"
-                           Text="文件夹为空"
-                           Visibility="Collapsed"
-                           HorizontalAlignment="Center"
-                           VerticalAlignment="Center"
-                           Margin="0,28"
-                           FontSize="13"
-                           Foreground="#80FFFFFF"/>
+                    <!-- Empty State (hit-test transparent so right-click passes through to ContentAreaGrid) -->
+                    <TextBlock x:Name="EmptyText"
+                               Text="文件夹为空"
+                               Visibility="Collapsed"
+                               IsHitTestVisible="False"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               Margin="0,28"
+                               FontSize="13"
+                               Foreground="#80FFFFFF"/>
+                </Grid>
             </Grid>
         </Border>
     </Grid>

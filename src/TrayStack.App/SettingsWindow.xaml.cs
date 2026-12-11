@@ -201,6 +201,7 @@ public partial class SettingsWindow : Window
         ViewListRadio.IsChecked = _config.ViewMode == StackViewMode.List;
         ViewGridRadio.IsChecked = _config.ViewMode == StackViewMode.Grid;
         SubfolderHoverExpandCheck.IsChecked = _config.EnableSubfolderHoverExpand;
+        ShowFileThumbnailsCheck.IsChecked = _config.ShowFileThumbnails;
         SelectComboValue(MaxExpandDepthCombo, _config.MaxSubfolderExpandDepth);
 
         OffsetSlider.Value = _config.HorizontalOffset;
@@ -1126,6 +1127,20 @@ public partial class SettingsWindow : Window
             _config.MaxSubfolderExpandDepth = depthChoice.Value;
         }
         _configService.Save(_config);
+    }
+
+    private void ShowFileThumbnails_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_isLoading) return;
+        bool enabled = ShowFileThumbnailsCheck.IsChecked == true;
+        _config.ShowFileThumbnails = enabled;
+        _configService.Save(_config);
+
+        if (!enabled)
+        {
+            ShellHelper.ClearThumbnailCache();
+            MemoryHelper.TrimNow();
+        }
     }
 
     #endregion

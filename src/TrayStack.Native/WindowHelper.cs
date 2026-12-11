@@ -119,6 +119,14 @@ public static class WindowHelper
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetCursorPos(out POINT lpPoint);
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(POINT point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+
+    private const uint GA_ROOT = 2;
+
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT
     {
@@ -213,12 +221,35 @@ public static class WindowHelper
     }
 
     /// <summary>
-    /// Returns true if the given physical screen coordinate lies inside the window's bounds.
+    /// Returns true if the given physical screen coordinate lies inside the window's Win32 GetWindowRect bounds.
     /// </summary>
     public static bool IsPointInWindow(IntPtr hwnd, int x, int y)
     {
         if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out RECT rect)) return false;
         return x >= rect.Left && x <= rect.Right && y >= rect.Top && y <= rect.Bottom;
+    }
+
+    /// <summary>
+    /// Returns the root top-level window handle under the given physical screen coordinate.
+    /// </summary>
+    public static IntPtr GetRootWindowAtPoint(int x, int y)
+    {
+        IntPtr hit = WindowFromPoint(new POINT { X = x, Y = y });
+        if (hit == IntPtr.Zero) return IntPtr.Zero;
+        IntPtr root = GetAncestor(hit, GA_ROOT);
+        return root != IntPtr.Zero ? root : hit;
+    }
+
+    /// <summary>
+    /// Returns the GetWindowRect bounds of hwnd for diagnostics.
+    /// </summary>
+    public static string FormatWindowRect(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out RECT rect))
+        {
+            return "N/A";
+        }
+        return $"({rect.Left},{rect.Top},{rect.Right},{rect.Bottom})";
     }
 
     /// <summary>
@@ -289,20 +320,26 @@ public static class WindowHelper
     }
 
     /// <summary>
-    /// Registers a temporary WH_MOUSE_LL hook that reports global left/right mouse-down coordinates in screen pixels.
+    /// When true, WH_MOUSE_LL immediately passes through all mouse events without any Win32 queries.
     /// </summary>
-    public static IDisposable RegisterGlobalMouseDownHook(Action<int, int> onMouseDownPx)
+    public static volatile bool IsShellMenuOpen;
+
+    /// <summary>
+    /// Registers a temporary WH_MOUSE_LL hook that reports global left/right mouse-down coordinates,
+    /// GetCursorPos coordinates, and the hit root HWND.
+    /// </summary>
+    public static IDisposable RegisterGlobalMouseDownHook(Action<int, int, int, int, IntPtr> onMouseDown)
     {
-        return new GlobalMouseDownHook(onMouseDownPx);
+        return new GlobalMouseDownHook(onMouseDown);
     }
 
     private sealed class GlobalMouseDownHook : IDisposable
     {
         private readonly LowLevelMouseProc _proc;
-        private readonly Action<int, int> _callback;
+        private readonly Action<int, int, int, int, IntPtr> _callback;
         private IntPtr _hook;
 
-        public GlobalMouseDownHook(Action<int, int> callback)
+        public GlobalMouseDownHook(Action<int, int, int, int, IntPtr> callback)
         {
             _callback = callback;
             _proc = HookCallback;
@@ -314,13 +351,20 @@ public static class WindowHelper
 
         private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
+            if (IsShellMenuOpen)
+            {
+                return CallNextHookEx(_hook, nCode, wParam, lParam);
+            }
+
             if (nCode >= 0)
             {
                 int msg = wParam.ToInt32();
                 if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN)
                 {
                     var info = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
-                    _callback(info.pt.X, info.pt.Y);
+                    var (curX, curY) = GetCursorPositionPx();
+                    IntPtr hitRoot = GetRootWindowAtPoint(curX, curY);
+                    _callback(info.pt.X, info.pt.Y, curX, curY, hitRoot);
                 }
             }
             return CallNextHookEx(_hook, nCode, wParam, lParam);

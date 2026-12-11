@@ -53,4 +53,21 @@ public static class MemoryHelper
             }
         });
     }
+
+    /// <summary>
+    /// Immediately performs a lightweight GC + working-set trim.
+    /// </summary>
+    public static void TrimNow()
+    {
+        try
+        {
+            GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
+            using Process proc = Process.GetCurrentProcess();
+            SetProcessWorkingSetSize(proc.Handle, new IntPtr(-1), new IntPtr(-1));
+        }
+        catch
+        {
+            // Ignore working-set trim errors.
+        }
+    }
 }

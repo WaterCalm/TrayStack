@@ -274,6 +274,18 @@ public static class ShellHelper
     }
 
     /// <summary>
+    /// Clears all cached thumbnails from memory.
+    /// </summary>
+    public static void ClearThumbnailCache()
+    {
+        lock (ThumbnailCacheLock)
+        {
+            ThumbnailCacheMap.Clear();
+            ThumbnailCacheLru.Clear();
+        }
+    }
+
+    /// <summary>
     /// Asynchronously extracts a high-DPI thumbnail using Win32 IShellItemImageFactory with in-memory caching,
     /// falling back to the standard shell icon if thumbnail extraction fails.
     /// </summary>

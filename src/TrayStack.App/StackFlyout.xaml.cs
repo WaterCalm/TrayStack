@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -74,6 +75,7 @@ public partial class StackFlyout : Window
     private readonly StackFlyout? _parentFlyout;
     private readonly IntPtr _dockBarHwnd;
     private readonly Action? _onHoverChanged;
+    private readonly Action? _onRecycleBinChanged;
     private readonly Rect _parentTriggerScreenRectPx;
     private readonly DispatcherTimer _hoverExpandTimer;
     private readonly DispatcherTimer? _autoCloseTimer;
@@ -91,9 +93,12 @@ public partial class StackFlyout : Window
     private Point _dragStartPoint;
     private StackItemViewModel? _pressedItem;
     private bool _isDraggingOut;
+    private bool _isRenaming;
     private bool _isClosing;
     private double _anchorBottomY;
     private bool _anchorToBottom;
+
+    public static bool IsAnyShellMenuOpen { get; private set; }
 
     public StackFlyout(
         FolderStackConfig folderConfig,
@@ -104,7 +109,8 @@ public partial class StackFlyout : Window
         StackFlyout? parentFlyout = null,
         IntPtr dockBarHwnd = default,
         Action? onHoverChanged = null,
-        Rect parentTriggerScreenRectPx = default)
+        Rect parentTriggerScreenRectPx = default,
+        Action? onRecycleBinChanged = null)
     {
         InitializeComponent();
 
@@ -116,6 +122,7 @@ public partial class StackFlyout : Window
         _parentFlyout = parentFlyout;
         _dockBarHwnd = dockBarHwnd;
         _onHoverChanged = onHoverChanged;
+        _onRecycleBinChanged = onRecycleBinChanged;
         _parentTriggerScreenRectPx = parentTriggerScreenRectPx;
 
         TitleText.Text = !string.IsNullOrWhiteSpace(folderConfig.DisplayName)
@@ -156,6 +163,15 @@ public partial class StackFlyout : Window
         {
             CancelAutoCloseChain();
             _onHoverChanged?.Invoke();
+            if (_folderConfig.Kind == DockItemKind.Folder &&
+                !_isDraggingOut &&
+                !IsAnyShellMenuOpen &&
+                !IsAnyRenamingInChain() &&
+                ShowActivated)
+            {
+                Activate();
+                Keyboard.Focus(ItemsList);
+            }
         };
         MouseLeave += (_, _) =>
         {
@@ -185,19 +201,55 @@ public partial class StackFlyout : Window
     private void EnsureGlobalMouseHook()
     {
         if (_depth != 0 || _globalMouseHook != null) return;
-        _globalMouseHook = WindowHelper.RegisterGlobalMouseDownHook((px, py) =>
+        _globalMouseHook = WindowHelper.RegisterGlobalMouseDownHook((hookX, hookY, curX, curY, hitRootHwnd) =>
         {
-            Dispatcher.BeginInvoke(DispatcherPriority.Input, () => HandleGlobalMouseDown(px, py));
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, () => HandleGlobalMouseDown(hookX, hookY, curX, curY, hitRootHwnd));
         });
     }
 
-    private void HandleGlobalMouseDown(int px, int py)
+    private bool IsAnyFlyoutHwnd(IntPtr targetHwnd)
     {
-        if (_isClosing || _isDraggingOut) return;
-        if (WindowHelper.IsPointInWindow(_dockBarHwnd, px, py) || IsCursorInSelfOrDescendant(px, py))
+        if (targetHwnd == IntPtr.Zero) return false;
+        StackFlyout? cur = GetRootFlyout();
+        while (cur != null)
+        {
+            if (!cur._isClosing && cur.IsVisible)
+            {
+                IntPtr h = cur._hwnd != IntPtr.Zero ? cur._hwnd : new WindowInteropHelper(cur).Handle;
+                if (h == targetHwnd) return true;
+            }
+            cur = cur._childFlyout;
+        }
+        return false;
+    }
+
+    private bool IsAnyRenamingInChain()
+    {
+        StackFlyout? cur = GetRootFlyout();
+        while (cur != null)
+        {
+            if (cur._isRenaming) return true;
+            cur = cur._childFlyout;
+        }
+        return false;
+    }
+
+    private void HandleGlobalMouseDown(int hookX, int hookY, int curX, int curY, IntPtr hitRootHwnd)
+    {
+        if (_isClosing || _isDraggingOut || IsAnyShellMenuOpen || IsAnyRenamingInChain()) return;
+
+        // Primary check: top-level HWND match via WindowFromPoint + GetAncestor(GA_ROOT)
+        if (hitRootHwnd != IntPtr.Zero && (hitRootHwnd == _dockBarHwnd || IsAnyFlyoutHwnd(hitRootHwnd)))
         {
             return;
         }
+
+        // Fallback check: manual GetWindowRect bounds check using physical GetCursorPos
+        if (WindowHelper.IsPointInWindow(_dockBarHwnd, curX, curY) || IsCursorInSelfOrDescendant(curX, curY))
+        {
+            return;
+        }
+
         CloseCascadeChain();
     }
 
@@ -208,6 +260,7 @@ public partial class StackFlyout : Window
             _cascadeMonitorTimer?.Stop();
             return;
         }
+        if (IsAnyShellMenuOpen || IsAnyRenamingInChain()) return;
 
         var (px, py) = WindowHelper.GetCursorPositionPx();
 
@@ -268,14 +321,15 @@ public partial class StackFlyout : Window
     private bool IsCursorInSelfOrDescendant(int px, int py)
     {
         if (_isClosing || !IsVisible) return false;
-        if (WindowHelper.IsPointInWindow(_hwnd, px, py)) return true;
+        IntPtr hwnd = _hwnd != IntPtr.Zero ? _hwnd : new WindowInteropHelper(this).Handle;
+        if (WindowHelper.IsPointInWindow(hwnd, px, py)) return true;
         return _childFlyout != null && _childFlyout.IsCursorInSelfOrDescendant(px, py);
     }
 
     private void AutoCloseTimer_Tick(object? sender, EventArgs e)
     {
         _autoCloseTimer?.Stop();
-        if (_depth < 1 || _isClosing) return;
+        if (_depth < 1 || _isClosing || IsAnyShellMenuOpen || IsAnyRenamingInChain()) return;
 
         var (px, py) = WindowHelper.GetCursorPositionPx();
 
@@ -361,6 +415,7 @@ public partial class StackFlyout : Window
         if (showActivated)
         {
             Activate();
+            Keyboard.Focus(ItemsList);
         }
         EnforceBelowDockBar();
         EnsureGlobalMouseHook();
@@ -393,6 +448,7 @@ public partial class StackFlyout : Window
         if (showActivated)
         {
             Activate();
+            Keyboard.Focus(ItemsList);
         }
         EnforceBelowDockBar();
         EnsureGlobalMouseHook();
@@ -448,6 +504,7 @@ public partial class StackFlyout : Window
         if (showActivated)
         {
             Activate();
+            Keyboard.Focus(ItemsList);
         }
         EnforceBelowDockBar();
         EnsureGlobalMouseHook();
@@ -461,7 +518,7 @@ public partial class StackFlyout : Window
         }
     }
 
-    private void SafeClose()
+    private void SafeClose(string reason = "SafeClose")
     {
         if (_isClosing) return;
         _isClosing = true;
@@ -479,7 +536,7 @@ public partial class StackFlyout : Window
         }
     }
 
-    public void CloseCascadeChain()
+    public void CloseCascadeChain(string reason = "CloseCascadeChain")
     {
         StackFlyout root = GetRootFlyout();
         root.SafeClose();
@@ -640,7 +697,7 @@ public partial class StackFlyout : Window
             };
             viewModels.Add(vm);
 
-            if (ShellHelper.IsPreviewableFile(item.FullPath, item.IsDirectory))
+            if (_appConfig.ShowFileThumbnails && ShellHelper.IsPreviewableFile(item.FullPath, item.IsDirectory))
             {
                 int thumbSize = isGrid ? 96 : 36;
                 long versionKey = item.LastWriteTime.Ticks;
@@ -688,19 +745,6 @@ public partial class StackFlyout : Window
         LoadItems();
     }
 
-    private void Window_Deactivated(object? sender, EventArgs e)
-    {
-        if (_isDraggingOut || _isOpeningChild || _isClosing) return;
-
-        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
-        {
-            if (!_isClosing && !IsAnyFlyoutActive())
-            {
-                CloseCascadeChain();
-            }
-        });
-    }
-
     private void OpenFolder_Click(object sender, RoutedEventArgs e)
     {
         try
@@ -714,7 +758,7 @@ public partial class StackFlyout : Window
         {
             // Ignore shell launch errors.
         }
-        CloseCascadeChain();
+        CloseCascadeChain("OpenFolderButton");
     }
 
     private static (StackItemViewModel? Item, ListBoxItem? Container) GetItemAndContainer(object? originalSource)
@@ -789,7 +833,8 @@ public partial class StackFlyout : Window
                 this,
                 _dockBarHwnd,
                 _onHoverChanged,
-                triggerRectPx);
+                triggerRectPx,
+                _onRecycleBinChanged);
 
             _childFlyout.Closed += (_, _) => _childFlyout = null;
 
@@ -874,7 +919,7 @@ public partial class StackFlyout : Window
             files.Length > 0)
         {
             FolderStackService.MoveItemsIntoFolder(files, _folderConfig.FolderPath);
-            CloseCascadeChain();
+            CloseCascadeChain("WindowDrop");
         }
         e.Handled = true;
     }
@@ -941,7 +986,7 @@ public partial class StackFlyout : Window
                 : _folderConfig.FolderPath;
 
             FolderStackService.MoveItemsIntoFolder(files, targetDir);
-            CloseCascadeChain();
+            CloseCascadeChain("ItemsListDrop");
         }
 
         e.Handled = true;
@@ -980,7 +1025,7 @@ public partial class StackFlyout : Window
                 // Ignore shell launch errors.
             }
 
-            CloseCascadeChain();
+            CloseCascadeChain("DoubleClickDirectory");
         }
     }
 
@@ -1050,7 +1095,7 @@ public partial class StackFlyout : Window
 
         if (!IsAnyFlyoutActive())
         {
-            CloseCascadeChain();
+            CloseCascadeChain("DragOutComplete");
         }
         else
         {
@@ -1083,7 +1128,7 @@ public partial class StackFlyout : Window
 
             if (clickedItem.DrawerItem is { IsQuickAction: true } qa)
             {
-                CloseCascadeChain();
+                CloseCascadeChain("ExecuteQuickAction");
                 BuiltInIconHelper.ExecuteQuickAction(qa.ActionType, qa.CommandText, qa.RunSilent);
                 return;
             }
@@ -1104,7 +1149,433 @@ public partial class StackFlyout : Window
                 // Prevent crash when file is locked, missing, or has no associated program.
             }
 
-            CloseCascadeChain();
+            CloseCascadeChain("OpenFile");
         }
+    }
+
+    private void ContentArea_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_folderConfig.Kind != DockItemKind.Folder || _isClosing || IsAnyShellMenuOpen) return;
+
+        e.Handled = true;
+        var (item, container) = GetItemAndContainer(e.OriginalSource);
+        if (container != null)
+        {
+            container.IsSelected = true;
+        }
+
+        var (px, py) = WindowHelper.GetCursorPositionPx();
+        IntPtr ownerHwnd = _hwnd != IntPtr.Zero ? _hwnd : new WindowInteropHelper(this).Handle;
+
+        WindowHelper.IsShellMenuOpen = true;
+        IsAnyShellMenuOpen = true;
+        _hoverExpandTimer.Stop();
+        _autoCloseTimer?.Stop();
+
+        // Defer TrackPopupMenuEx until WPF finishes releasing mouse capture.
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, async () =>
+        {
+            bool invoked = false;
+            try
+            {
+                if (_isClosing) return;
+                WindowHelper.SetForegroundWindow(ownerHwnd);
+                invoked = item != null
+                    ? ShellContextMenuHelper.ShowItemContextMenu(ownerHwnd, item.FullPath, px, py, PromptRenameDialog)
+                    : ShellContextMenuHelper.ShowBackgroundContextMenu(ownerHwnd, _folderConfig.FolderPath, px, py);
+            }
+            finally
+            {
+                await Task.Delay(100);
+                WindowHelper.IsShellMenuOpen = false;
+                IsAnyShellMenuOpen = false;
+            }
+
+            if (invoked && !_isClosing)
+            {
+                LoadItems();
+                _parentFlyout?.LoadItems();
+                _onRecycleBinChanged?.Invoke();
+            }
+        });
+    }
+
+    #region Explorer Keyboard Shortcuts (Ctrl+C, Ctrl+V, Delete, F2)
+
+    private (StackItemViewModel? Item, ListBoxItem? Container) GetShortcutTarget()
+    {
+        Point mousePos = Mouse.GetPosition(ItemsList);
+        if (mousePos.X >= 0 && mousePos.Y >= 0 &&
+            mousePos.X <= ItemsList.ActualWidth && mousePos.Y <= ItemsList.ActualHeight)
+        {
+            IInputElement? hit = ItemsList.InputHitTest(mousePos);
+            var (hoveredItem, hoveredContainer) = GetItemAndContainer(hit);
+            if (hoveredItem != null)
+            {
+                return (hoveredItem, hoveredContainer);
+            }
+        }
+
+        if (ItemsList.SelectedItem is StackItemViewModel selected)
+        {
+            var container = ItemsList.ItemContainerGenerator.ContainerFromItem(selected) as ListBoxItem;
+            return (selected, container);
+        }
+
+        return (null, null);
+    }
+
+    private async void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_folderConfig.Kind != DockItemKind.Folder || _isClosing || IsAnyShellMenuOpen || _isRenaming)
+        {
+            return;
+        }
+
+        if (Keyboard.FocusedElement is TextBox || e.OriginalSource is TextBox)
+        {
+            return;
+        }
+
+        ModifierKeys mods = Keyboard.Modifiers;
+
+        if (e.Key == Key.C && mods == ModifierKeys.Control)
+        {
+            var (target, _) = GetShortcutTarget();
+            if (target != null && !string.IsNullOrWhiteSpace(target.FullPath))
+            {
+                e.Handled = true;
+                CopyPathToClipboard(target.FullPath);
+            }
+        }
+        else if (e.Key == Key.V && mods == ModifierKeys.Control)
+        {
+            e.Handled = true;
+            await PasteFromClipboardAsync();
+        }
+        else if (e.Key == Key.Delete && (mods == ModifierKeys.None || mods == ModifierKeys.Shift))
+        {
+            var (target, _) = GetShortcutTarget();
+            if (target != null && !string.IsNullOrWhiteSpace(target.FullPath))
+            {
+                e.Handled = true;
+                bool permanent = mods == ModifierKeys.Shift;
+                await DeleteTargetAsync(target.FullPath, permanent);
+            }
+        }
+        else if (e.Key == Key.F2 && mods == ModifierKeys.None)
+        {
+            var (target, container) = GetShortcutTarget();
+            if (target != null && !string.IsNullOrWhiteSpace(target.FullPath))
+            {
+                e.Handled = true;
+                StartInlineRename(target, container);
+            }
+        }
+    }
+
+    private static void CopyPathToClipboard(string fullPath)
+    {
+        try
+        {
+            var data = new DataObject();
+            data.SetFileDropList(new StringCollection { fullPath });
+            data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(1))); // DROPEFFECT_COPY
+            Clipboard.SetDataObject(data, copy: true);
+        }
+        catch
+        {
+            // Ignore clipboard lock errors.
+        }
+    }
+
+    private async Task PasteFromClipboardAsync()
+    {
+        IntPtr ownerHwnd = _hwnd != IntPtr.Zero ? _hwnd : new WindowInteropHelper(this).Handle;
+        WindowHelper.IsShellMenuOpen = true;
+        IsAnyShellMenuOpen = true;
+        _hoverExpandTimer.Stop();
+        _autoCloseTimer?.Stop();
+
+        bool changed = false;
+        try
+        {
+            changed = ShellContextMenuHelper.ExecuteClipboardPaste(ownerHwnd, _folderConfig.FolderPath);
+        }
+        finally
+        {
+            await Task.Delay(100);
+            WindowHelper.IsShellMenuOpen = false;
+            IsAnyShellMenuOpen = false;
+        }
+
+        if (changed && !_isClosing)
+        {
+            LoadItems();
+            _parentFlyout?.LoadItems();
+        }
+    }
+
+    private async Task DeleteTargetAsync(string fullPath, bool permanent)
+    {
+        IntPtr ownerHwnd = _hwnd != IntPtr.Zero ? _hwnd : new WindowInteropHelper(this).Handle;
+        WindowHelper.IsShellMenuOpen = true;
+        IsAnyShellMenuOpen = true;
+        _hoverExpandTimer.Stop();
+        _autoCloseTimer?.Stop();
+
+        bool deleted = false;
+        try
+        {
+            deleted = RecycleBinHelper.DeleteItems([fullPath], ownerHwnd, permanent);
+        }
+        finally
+        {
+            await Task.Delay(100);
+            WindowHelper.IsShellMenuOpen = false;
+            IsAnyShellMenuOpen = false;
+        }
+
+        if (deleted && !_isClosing)
+        {
+            LoadItems();
+            _parentFlyout?.LoadItems();
+            _onRecycleBinChanged?.Invoke();
+        }
+    }
+
+    private void StartInlineRename(StackItemViewModel target, ListBoxItem? container)
+    {
+        _isRenaming = true;
+        _hoverExpandTimer.Stop();
+        _autoCloseTimer?.Stop();
+
+        string currentName = target.Name;
+        string ext = target.IsDirectory ? string.Empty : Path.GetExtension(currentName);
+        int selectLen = !target.IsDirectory && ext.Length > 0 && currentName.Length > ext.Length
+            ? currentName.Length - ext.Length
+            : currentName.Length;
+
+        double targetLeft = Left + 20.0;
+        double targetTop = Top + 50.0;
+        double targetWidth = Math.Max(220.0, Width - 40.0);
+
+        if (container != null)
+        {
+            IntPtr hwnd = _hwnd != IntPtr.Zero ? _hwnd : new WindowInteropHelper(this).Handle;
+            double dpi = WindowHelper.GetDpiScale(hwnd);
+            Point ptPx = container.PointToScreen(new Point(0, 0));
+            targetLeft = (ptPx.X / dpi) + 28.0;
+            targetTop = (ptPx.Y / dpi) - 2.0;
+            targetWidth = Math.Max(180.0, container.ActualWidth - 32.0);
+        }
+
+        var renameWin = new Window
+        {
+            WindowStyle = WindowStyle.None,
+            AllowsTransparency = true,
+            Background = Brushes.Transparent,
+            Topmost = true,
+            ShowInTaskbar = false,
+            ResizeMode = ResizeMode.NoResize,
+            SizeToContent = SizeToContent.Height,
+            Width = targetWidth,
+            Left = targetLeft,
+            Top = targetTop,
+            Owner = this
+        };
+
+        var border = new Border
+        {
+            CornerRadius = new CornerRadius(7),
+            Background = new SolidColorBrush(Color.FromRgb(0x23, 0x26, 0x2E)),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8)),
+            BorderThickness = new Thickness(1.5),
+            Padding = new Thickness(4)
+        };
+
+        var box = new TextBox
+        {
+            Text = currentName,
+            FontSize = 12.5,
+            Padding = new Thickness(6, 4, 6, 4),
+            Background = new SolidColorBrush(Color.FromRgb(0x18, 0x1A, 0x20)),
+            Foreground = new SolidColorBrush(Color.FromRgb(0xF3, 0xF3, 0xF3)),
+            CaretBrush = new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8)),
+            BorderThickness = new Thickness(0)
+        };
+
+        border.Child = box;
+        renameWin.Content = border;
+
+        bool committed = false;
+        box.Loaded += (_, _) =>
+        {
+            box.Focus();
+            box.Select(0, selectLen);
+        };
+
+        box.KeyDown += (_, ke) =>
+        {
+            if (ke.Key == Key.Escape)
+            {
+                ke.Handled = true;
+                renameWin.Close();
+            }
+            else if (ke.Key == Key.Enter)
+            {
+                ke.Handled = true;
+                string newName = box.Text.Trim();
+                if (string.IsNullOrEmpty(newName) || newName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                {
+                    border.BorderBrush = new SolidColorBrush(Color.FromRgb(0xEF, 0x44, 0x44));
+                    return;
+                }
+
+                string? parentDir = Path.GetDirectoryName(target.FullPath);
+                if (string.IsNullOrEmpty(parentDir))
+                {
+                    renameWin.Close();
+                    return;
+                }
+
+                string destPath = Path.Combine(parentDir, newName);
+                if (string.Equals(target.FullPath, destPath, StringComparison.Ordinal))
+                {
+                    renameWin.Close();
+                    return;
+                }
+
+                bool isCaseOnly = string.Equals(target.FullPath, destPath, StringComparison.OrdinalIgnoreCase);
+                if (!isCaseOnly && (File.Exists(destPath) || Directory.Exists(destPath)))
+                {
+                    border.BorderBrush = new SolidColorBrush(Color.FromRgb(0xEF, 0x44, 0x44));
+                    box.ToolTip = "目标名称已存在";
+                    return;
+                }
+
+                try
+                {
+                    if (target.IsDirectory)
+                    {
+                        Directory.Move(target.FullPath, destPath);
+                    }
+                    else
+                    {
+                        File.Move(target.FullPath, destPath);
+                    }
+                    committed = true;
+                    renameWin.Close();
+                }
+                catch
+                {
+                    border.BorderBrush = new SolidColorBrush(Color.FromRgb(0xEF, 0x44, 0x44));
+                }
+            }
+        };
+
+        renameWin.Deactivated += (_, _) =>
+        {
+            if (renameWin.IsVisible)
+            {
+                renameWin.Close();
+            }
+        };
+
+        renameWin.Closed += (_, _) =>
+        {
+            _isRenaming = false;
+            if (!_isClosing)
+            {
+                if (committed)
+                {
+                    LoadItems();
+                    _parentFlyout?.LoadItems();
+                }
+                Activate();
+                Keyboard.Focus(ItemsList);
+            }
+        };
+
+        renameWin.Show();
+        renameWin.Activate();
+    }
+
+    #endregion
+
+    private string? PromptRenameDialog(string itemPath)
+    {
+        string currentName = Path.GetFileName(itemPath);
+        string? result = null;
+
+        var dialog = new Window
+        {
+            Title = "重命名",
+            Width = 360,
+            Height = 148,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            ResizeMode = ResizeMode.NoResize,
+            Topmost = true,
+            Background = new SolidColorBrush(Color.FromRgb(0x1E, 0x20, 0x25)),
+            Foreground = new SolidColorBrush(Color.FromRgb(0xF3, 0xF3, 0xF3)),
+            Owner = this
+        };
+
+        var panel = new StackPanel { Margin = new Thickness(16) };
+        var box = new TextBox
+        {
+            Text = currentName,
+            Padding = new Thickness(8, 6, 8, 6),
+            Background = new SolidColorBrush(Color.FromRgb(0x16, 0x18, 0x1D)),
+            Foreground = new SolidColorBrush(Color.FromRgb(0xF3, 0xF3, 0xF3)),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(0x3A, 0x3F, 0x4B)),
+            Margin = new Thickness(0, 0, 0, 14)
+        };
+
+        string ext = Path.GetExtension(currentName);
+        int selectLen = !Directory.Exists(itemPath) && ext.Length > 0 && currentName.Length > ext.Length
+            ? currentName.Length - ext.Length
+            : currentName.Length;
+        box.Loaded += (_, _) =>
+        {
+            box.Focus();
+            box.Select(0, selectLen);
+        };
+
+        var btnRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+
+        var okBtn = new Button
+        {
+            Content = "确定",
+            Width = 76,
+            Height = 28,
+            IsDefault = true,
+            Margin = new Thickness(0, 0, 8, 0)
+        };
+        okBtn.Click += (_, _) =>
+        {
+            result = box.Text;
+            dialog.DialogResult = true;
+        };
+
+        var cancelBtn = new Button
+        {
+            Content = "取消",
+            Width = 76,
+            Height = 28,
+            IsCancel = true
+        };
+
+        btnRow.Children.Add(okBtn);
+        btnRow.Children.Add(cancelBtn);
+        panel.Children.Add(box);
+        panel.Children.Add(btnRow);
+        dialog.Content = panel;
+
+        return dialog.ShowDialog() == true ? result : null;
     }
 }

@@ -77,6 +77,14 @@ public static class RecycleBinHelper
     /// </summary>
     public static bool MoveToRecycleBin(IEnumerable<string> paths, IntPtr ownerHwnd = default)
     {
+        return DeleteItems(paths, ownerHwnd, permanent: false);
+    }
+
+    /// <summary>
+    /// Deletes the specified files/directories either to the Recycle Bin (silent) or permanently (with native confirmation).
+    /// </summary>
+    public static bool DeleteItems(IEnumerable<string> paths, IntPtr ownerHwnd = default, bool permanent = false)
+    {
         var validPaths = paths.Where(p => !string.IsNullOrWhiteSpace(p)).ToArray();
         if (validPaths.Length == 0) return false;
 
@@ -86,7 +94,9 @@ public static class RecycleBinHelper
             wFunc = FO_DELETE,
             pFrom = string.Join('\0', validPaths) + "\0\0",
             pTo = null,
-            fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+            fFlags = permanent
+                ? (ushort)0
+                : (ushort)(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI)
         };
 
         int result = SHFileOperation(ref fileOp);

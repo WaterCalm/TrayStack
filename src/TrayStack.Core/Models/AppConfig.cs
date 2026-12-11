@@ -116,6 +116,7 @@ public sealed class AppConfig
     public bool DefaultSortDescending { get; set; } = true;
     public bool FoldersFirst { get; set; } = true;
     public StackViewMode ViewMode { get; set; } = StackViewMode.List;
+    public bool ShowFileThumbnails { get; set; } = true;
 
     public bool HoverZoomEnabled { get; set; } = true;
     public double HoverZoomScale { get; set; } = 1.35;

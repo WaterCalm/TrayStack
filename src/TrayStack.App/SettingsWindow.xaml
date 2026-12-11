@@ -612,6 +612,12 @@
                                       Checked="SubfolderCascade_Changed"
                                       Unchecked="SubfolderCascade_Changed"/>
 
+                            <CheckBox x:Name="ShowFileThumbnailsCheck"
+                                      Content="显示文件缩略图（关闭可降低图片/视频目录的内存占用）"
+                                      Margin="0,0,0,12"
+                                      Checked="ShowFileThumbnails_Changed"
+                                      Unchecked="ShowFileThumbnails_Changed"/>
+
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="130"/>
