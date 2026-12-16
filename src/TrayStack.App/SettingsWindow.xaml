@@ -858,6 +858,40 @@
                                       Unchecked="StartupCheck_Changed"/>
                         </StackPanel>
                     </Border>
+
+                    <!-- Collapse & Avoidance -->
+                    <Border Style="{StaticResource SectionCardStyle}">
+                        <StackPanel>
+                            <TextBlock Text="折叠与避让" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,12"/>
+
+                            <CheckBox x:Name="ShowCollapseButtonCheck"
+                                      Content="显示工具栏左侧折叠箭头"
+                                      Margin="0,0,0,10"
+                                      Checked="CollapseSettings_Changed"
+                                      Unchecked="CollapseSettings_Changed"/>
+
+                            <CheckBox x:Name="MiddleClickCollapseCheck"
+                                      Content="在工具栏上点击鼠标中键快捷折叠/展开"
+                                      Margin="0,0,0,10"
+                                      Checked="CollapseSettings_Changed"
+                                      Unchecked="CollapseSettings_Changed"/>
+
+                            <CheckBox x:Name="AutoCollapseOnOverlapCheck"
+                                      Content="检测到任务栏图标重叠时自动折叠（仅锁定任务栏时生效）"
+                                      Margin="0,0,0,12"
+                                      Checked="CollapseSettings_Changed"
+                                      Unchecked="CollapseSettings_Changed"/>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="145"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="折叠后外观样式" VerticalAlignment="Center" Foreground="#CBD5E1"/>
+                                <ComboBox x:Name="CollapsedStyleCombo" Grid.Column="1" SelectionChanged="CollapseSettings_Changed"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </Grid>
         </ScrollViewer>

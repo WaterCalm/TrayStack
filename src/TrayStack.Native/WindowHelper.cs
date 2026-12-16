@@ -204,6 +204,20 @@ public static class WindowHelper
     }
 
     /// <summary>
+    /// Atomically moves, resizes, and asserts HWND_TOPMOST without activating the window.
+    /// </summary>
+    public static void SetWindowBoundsDip(IntPtr hwnd, double leftDip, double topDip, double widthDip, double heightDip)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        double dpi = GetDpiScale(hwnd);
+        int x = (int)Math.Round(leftDip * dpi);
+        int y = (int)Math.Round(topDip * dpi);
+        int w = Math.Max(1, (int)Math.Round(widthDip * dpi));
+        int h = Math.Max(1, (int)Math.Round(heightDip * dpi));
+        SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+    }
+
+    /// <summary>
     /// Places targetHwnd directly below aboveHwnd in the z-order without activating it.
     /// </summary>
     public static void PlaceWindowBelow(IntPtr targetHwnd, IntPtr aboveHwnd)

@@ -12,5 +12,6 @@ publish/
 *.sln.docstates
 
 # Runtime & local config
-crash.log
+*.log
 config.json
+icons/

@@ -122,6 +122,11 @@ public sealed class AppConfig
     public double HoverZoomScale { get; set; } = 1.35;
     public bool ShowHoverLabel { get; set; } = true;
 
+    public bool ShowCollapseButton { get; set; } = true;
+    public bool EnableMiddleClickCollapse { get; set; } = true;
+    public string CollapsedStyle { get; set; } = "Arrow";
+    public bool AutoCollapseOnTaskbarOverlap { get; set; } = false;
+
     public string DockBackgroundColor { get; set; } = "#1E2025";
     public double DockBackgroundOpacity { get; set; } = 0.0;
     public string HoverHighlightColor { get; set; } = "#FFFFFF";

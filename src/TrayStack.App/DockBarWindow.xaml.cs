@@ -42,6 +42,15 @@ public partial class DockBarWindow : Window
     private (FolderStackConfig Config, Border Slot)? _pendingSwitchTarget;
     private bool _isContextMenuOpen;
     private bool _isExternalDragOver;
+    private bool _isCollapsed;
+    private bool _isAnimatingCollapse;
+    private double _expandedWidth;
+    private double _savedExpandedWindowWidth;
+    private double _savedExpandedContainerWidth;
+    private TaskbarOverlapDetector? _overlapDetector;
+    private bool _isAutoCollapsed;
+    private bool _manualOverrideUntilClear;
+    private bool _isTaskbarCurrentlyOverlapped;
 
     public event Action<double>? HorizontalOffsetChanged;
 
@@ -95,6 +104,7 @@ public partial class DockBarWindow : Window
         WindowHelper.ConfigureDockWindowStyles(_hwnd, noActivate: true);
         HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
         UpdateAnchorPosition();
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, TryEnsureTopmost);
         _foregroundHook = WindowHelper.RegisterForegroundHook(() =>
         {
             TryEnsureTopmost();
@@ -102,6 +112,7 @@ public partial class DockBarWindow : Window
         });
         _statusTimer.Start();
         _topmostTimer.Start();
+        UpdateOverlapDetectorState();
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -143,13 +154,23 @@ public partial class DockBarWindow : Window
     /// </summary>
     public void ApplyConfigChanges()
     {
+        _savedExpandedWindowWidth = 0;
+        _savedExpandedContainerWidth = 0;
         HideHoverLabel();
         ApplyDockBarAppearance();
         RebuildDockIcons();
         RefreshRecycleBinIcon(force: true);
-        UpdateLayout();
+        if (_isCollapsed)
+        {
+            ApplyCollapsedHandleStyle();
+        }
+        else
+        {
+            UpdateLayout();
+        }
         UpdateAnchorPosition();
         UpdateFloatingOpacity(immediate: false);
+        UpdateOverlapDetectorState();
     }
 
     private static Brush CreateColorBrush(string hexColor, double opacity, byte minAlpha = 0)
@@ -171,6 +192,35 @@ public partial class DockBarWindow : Window
     private Brush GetHoverHighlightBrush() =>
         CreateColorBrush(_config.HoverHighlightColor, _config.HoverHighlightOpacity, minAlpha: 1);
 
+    /// <summary>
+    /// Computes the minimum pill width required to fit all visible icons, collapse button, and inner padding.
+    /// </summary>
+    public double GetMinimumContentWidth()
+    {
+        int visibleCount = _config.Folders.Count(item => item.Kind != DockItemKind.RecycleBin || _config.RecycleBin.IsVisible);
+        double slotSize = Math.Min(40.0, _config.IconSize + 10.0);
+        double iconsWidth = visibleCount > 0
+            ? (visibleCount * slotSize) + (Math.Max(0, visibleCount - 1) * _config.IconSpacing)
+            : 0.0;
+        double collapseWidth = _config.ShowCollapseButton ? 22.0 : 0.0; // 18px + 4px margin
+        return Math.Ceiling(iconsWidth + collapseWidth + 14.0); // 12px horizontal margin + 2px safety
+    }
+
+    private bool IsLightDockBackground()
+    {
+        if (_config.DockBackgroundOpacity < 0.3) return false;
+        try
+        {
+            var c = (Color)ColorConverter.ConvertFromString(_config.DockBackgroundColor);
+            double luminance = (0.299 * c.R) + (0.587 * c.G) + (0.114 * c.B);
+            return luminance > 160.0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private void ApplyDockBarAppearance()
     {
         if (_config.AutoDockWidth)
@@ -181,7 +231,7 @@ public partial class DockBarWindow : Window
         else
         {
             DockBarPillBorder.HorizontalAlignment = HorizontalAlignment.Center;
-            DockBarPillBorder.Width = _config.ManualDockWidth;
+            DockBarPillBorder.Width = Math.Max(_config.ManualDockWidth, GetMinimumContentWidth());
         }
 
         if (_config.DockBackgroundOpacity <= 0.005)
@@ -196,11 +246,16 @@ public partial class DockBarWindow : Window
             DockBarPillBorder.BorderThickness = new Thickness(1);
             DockBarPillBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF));
         }
+
+        CollapseArrowText.Foreground = IsLightDockBackground()
+            ? new SolidColorBrush(Color.FromArgb(0xCC, 0x1E, 0x1E, 0x1E))
+            : new SolidColorBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF));
     }
 
     private void RebuildDockIcons()
     {
         DockItemsPanel.Children.Clear();
+        CollapseButtonSlot.Visibility = _config.ShowCollapseButton ? Visibility.Visible : Visibility.Collapsed;
 
         double iconSize = _config.IconSize;
         double slotSize = Math.Min(40.0, iconSize + 10.0);
@@ -554,7 +609,7 @@ public partial class DockBarWindow : Window
 
     private void ShowHoverLabel(FrameworkElement anchorSlot, string text)
     {
-        if (!_config.ShowHoverLabel || string.IsNullOrWhiteSpace(text)) return;
+        if (_isCollapsed || !_config.ShowHoverLabel || string.IsNullOrWhiteSpace(text)) return;
 
         HoverLabelText.Text = text;
         HoverLabelBorder.Visibility = Visibility.Visible;
@@ -625,21 +680,30 @@ public partial class DockBarWindow : Window
 
     private void UpdateAnchorPosition()
     {
+        if (_isAnimatingCollapse) return;
+
         double width = ActualWidth > 0 ? ActualWidth : 150;
         double height = Height;
 
         if (_config.LockToTaskbar)
         {
+            double refWidth = _isCollapsed && _expandedWidth > 0 ? _expandedWidth : width;
             var (left, top) = TaskbarHelper.GetDockAnchorPosition(
                 _hwnd,
-                width,
+                refWidth,
                 height,
                 _config.HorizontalOffset,
                 SystemParameters.WorkArea.Width,
                 SystemParameters.PrimaryScreenHeight);
 
-            // Compensate right overflow margin so the visual pill edge aligns cleanly next to the tray.
-            Left = left + HorizontalOverflowMargin;
+            double expandedLeft = left + HorizontalOverflowMargin;
+            double targetLeft = _isCollapsed ? (expandedLeft + refWidth - width) : expandedLeft;
+            if (_isCollapsed && Math.Abs(targetLeft - Left) <= 2.0)
+            {
+                Top = top;
+                return;
+            }
+            Left = targetLeft;
             Top = top;
         }
         else
@@ -659,7 +723,10 @@ public partial class DockBarWindow : Window
                 _configService.Save(_config);
             }
 
-            Left = Math.Clamp(_config.FloatingX, -HorizontalOverflowMargin, Math.Max(0, SystemParameters.PrimaryScreenWidth - width + HorizontalOverflowMargin));
+            if (!_isCollapsed)
+            {
+                Left = Math.Clamp(_config.FloatingX, -HorizontalOverflowMargin, Math.Max(0, SystemParameters.PrimaryScreenWidth - width + HorizontalOverflowMargin));
+            }
             Top = Math.Clamp(_config.FloatingY, 0, Math.Max(0, SystemParameters.PrimaryScreenHeight - height));
         }
     }
@@ -728,6 +795,7 @@ public partial class DockBarWindow : Window
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        StopOverlapDetector();
         _topmostTimer.Stop();
         _statusTimer.Stop();
         _foregroundHook?.Dispose();
@@ -748,6 +816,15 @@ public partial class DockBarWindow : Window
         originalSource is Border b && b.Name == nameof(DockBarPillBorder)
         || originalSource is StackPanel
         || originalSource is Grid;
+
+    private void Window_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton == MouseButton.Middle && _config.EnableMiddleClickCollapse)
+        {
+            e.Handled = true;
+            ToggleCollapseToolbar();
+        }
+    }
 
     private void Window_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
@@ -1084,6 +1161,414 @@ public partial class DockBarWindow : Window
         }
 
         UpdateFloatingOpacity(immediate: false);
+    }
+
+    #endregion
+
+    #region Collapse & Expand Toolbar
+
+    public bool IsCollapsed => _isCollapsed;
+
+    public void ToggleCollapseToolbar()
+    {
+        if (_isCollapsed)
+        {
+            ManualExpandToolbar();
+        }
+        else
+        {
+            ManualCollapseToolbar();
+        }
+    }
+
+    private void ManualCollapseToolbar()
+    {
+        if (_config.AutoCollapseOnTaskbarOverlap && _config.LockToTaskbar && _isTaskbarCurrentlyOverlapped)
+        {
+            _isAutoCollapsed = true;
+            _manualOverrideUntilClear = false;
+        }
+        else
+        {
+            _isAutoCollapsed = false;
+            _manualOverrideUntilClear = false;
+        }
+        CollapseToolbar();
+    }
+
+    private void ManualExpandToolbar()
+    {
+        if (_isAutoCollapsed)
+        {
+            _isAutoCollapsed = false;
+            _manualOverrideUntilClear = true;
+        }
+        ExpandToolbar();
+    }
+
+    private void UpdateOverlapDetectorState()
+    {
+        if (_config.AutoCollapseOnTaskbarOverlap && _config.LockToTaskbar)
+        {
+            if (_overlapDetector == null)
+            {
+                _overlapDetector = new TaskbarOverlapDetector(1000);
+                _overlapDetector.MaxIconRightUpdated += OnTaskbarMaxIconRightUpdated;
+            }
+            _overlapDetector.Start();
+        }
+        else
+        {
+            StopOverlapDetector();
+            _manualOverrideUntilClear = false;
+            _isTaskbarCurrentlyOverlapped = false;
+            if (_isAutoCollapsed)
+            {
+                _isAutoCollapsed = false;
+                if (_isCollapsed)
+                {
+                    ExpandToolbar();
+                }
+            }
+        }
+    }
+
+    private void StopOverlapDetector()
+    {
+        if (_overlapDetector != null)
+        {
+            _overlapDetector.MaxIconRightUpdated -= OnTaskbarMaxIconRightUpdated;
+            _overlapDetector.Dispose();
+            _overlapDetector = null;
+        }
+    }
+
+    private void OnTaskbarMaxIconRightUpdated(double maxTaskbarIconRightPx)
+    {
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            HandleTaskbarOverlapProbe(maxTaskbarIconRightPx);
+        });
+    }
+
+    private void HandleTaskbarOverlapProbe(double maxTaskbarIconRightPx)
+    {
+        if (!_config.AutoCollapseOnTaskbarOverlap || !_config.LockToTaskbar || _hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        double dpi = WindowHelper.GetDpiScale(_hwnd);
+        double currentWindowWidth = ActualWidth > 0 ? ActualWidth : Width;
+        double expandedWindowWidth = _isCollapsed && _savedExpandedWindowWidth > 60.0
+            ? _savedExpandedWindowWidth
+            : currentWindowWidth;
+        double expandedLeftDip = _isCollapsed
+            ? (Left + currentWindowWidth - expandedWindowWidth)
+            : Left;
+        double expandedWindowLeftPx = (expandedLeftDip + HorizontalOverflowMargin) * dpi;
+        _isTaskbarCurrentlyOverlapped = maxTaskbarIconRightPx >= expandedWindowLeftPx - 8.0;
+
+        if (_manualOverrideUntilClear && maxTaskbarIconRightPx < expandedWindowLeftPx - 24.0)
+        {
+            _manualOverrideUntilClear = false;
+        }
+
+        if (!_isCollapsed &&
+            !_isAnimatingCollapse &&
+            (_flyout == null || !_flyout.IsVisible) &&
+            !_isExternalDragOver &&
+            !IsMouseOver &&
+            !_manualOverrideUntilClear)
+        {
+            if (maxTaskbarIconRightPx >= expandedWindowLeftPx - 8.0)
+            {
+                _isAutoCollapsed = true;
+                CollapseToolbar();
+            }
+        }
+        else if (_isCollapsed && _isAutoCollapsed && !_isAnimatingCollapse)
+        {
+            if (maxTaskbarIconRightPx < expandedWindowLeftPx - 24.0)
+            {
+                _isAutoCollapsed = false;
+                ExpandToolbar();
+            }
+        }
+    }
+
+    public void CollapseToolbar()
+    {
+        if (_isCollapsed || _isAnimatingCollapse) return;
+
+        _flyout?.CloseCascadeChain();
+        HideHoverLabel();
+
+        _isCollapsed = true;
+        _isAnimatingCollapse = true;
+
+        double currentWindowWidth = ActualWidth > 0 ? ActualWidth : Width;
+        double currentContainerWidth = ExpandedContainer.ActualWidth > 0
+            ? ExpandedContainer.ActualWidth
+            : Math.Max(40.0, currentWindowWidth - (HorizontalOverflowMargin * 2));
+
+        _savedExpandedWindowWidth = currentWindowWidth;
+        _savedExpandedContainerWidth = currentContainerWidth;
+        _expandedWidth = currentWindowWidth;
+        double rightEdge = Left + currentWindowWidth;
+
+        // Lock window size before animating inner container so SizeToContent never shrinks from the left
+        SizeToContent = SizeToContent.Manual;
+        Width = currentWindowWidth;
+
+        ApplyCollapsedHandleStyle();
+        double handleWidth = _config.CollapsedStyle == "Bar" ? 14.0 : 26.0;
+        double collapsedWindowWidth = handleWidth + HorizontalOverflowMargin + 4.0;
+
+        double startContainerWidth = currentContainerWidth;
+
+        ExpandedContainer.ClipToBounds = true;
+        ExpandedContainer.Width = startContainerWidth;
+
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var containerWidthAnim = new DoubleAnimation(startContainerWidth, handleWidth, TimeSpan.FromMilliseconds(200))
+        {
+            EasingFunction = ease
+        };
+        var itemsOpacityAnim = new DoubleAnimation(1.0, 0.0, TimeSpan.FromMilliseconds(140))
+        {
+            EasingFunction = ease
+        };
+
+        containerWidthAnim.Completed += (_, _) =>
+        {
+            ExpandedContainer.BeginAnimation(WidthProperty, null);
+            ExpandedContainer.Width = double.NaN;
+            ExpandedContainer.ClipToBounds = false;
+            ExpandedContainer.Visibility = Visibility.Collapsed;
+
+            ExpandedContentGrid.BeginAnimation(OpacityProperty, null);
+            ExpandedContentGrid.Opacity = 1.0;
+
+            CollapsedHandleBorder.Visibility = Visibility.Visible;
+
+            SizeToContent = SizeToContent.Manual;
+            WindowHelper.SetWindowBoundsDip(_hwnd, rightEdge - collapsedWindowWidth, Top, collapsedWindowWidth, Height);
+            _isAnimatingCollapse = false;
+        };
+
+        ExpandedContainer.BeginAnimation(WidthProperty, containerWidthAnim);
+        ExpandedContentGrid.BeginAnimation(OpacityProperty, itemsOpacityAnim);
+    }
+
+    public void ExpandToolbar()
+    {
+        if (!_isCollapsed || _isAnimatingCollapse) return;
+
+        _isCollapsed = false;
+        _isAnimatingCollapse = true;
+
+        double currentWindowWidth = ActualWidth > 0 ? ActualWidth : Width;
+        double rightEdge = Left + currentWindowWidth;
+        double handleWidth = _config.CollapsedStyle == "Bar" ? 14.0 : 26.0;
+
+        double targetContainerWidth;
+        double targetWindowWidth;
+
+        if (_savedExpandedWindowWidth > 60.0 && _savedExpandedContainerWidth > 20.0)
+        {
+            targetWindowWidth = _savedExpandedWindowWidth;
+            targetContainerWidth = _savedExpandedContainerWidth;
+        }
+        else
+        {
+            // Fallback measure if configuration changed while collapsed
+            ExpandedContainer.BeginAnimation(WidthProperty, null);
+            ExpandedContainer.Width = double.NaN;
+            ExpandedContainer.ClipToBounds = true;
+            ExpandedContainer.Visibility = Visibility.Visible;
+            ExpandedContainer.Measure(new Size(double.PositiveInfinity, 42.0));
+
+            targetContainerWidth = Math.Max(ExpandedContainer.DesiredSize.Width, GetMinimumContentWidth());
+            targetWindowWidth = Math.Max(
+                targetContainerWidth + (HorizontalOverflowMargin * 2),
+                _expandedWidth > 60.0 ? _expandedWidth : 120.0);
+        }
+
+        // Lock manual sizing and atomically resize window to expanded size BEFORE animating inner container (zero visual jump)
+        SizeToContent = SizeToContent.Manual;
+        CollapsedHandleBorder.Visibility = Visibility.Collapsed;
+        ExpandedContainer.BeginAnimation(WidthProperty, null);
+        ExpandedContainer.ClipToBounds = true;
+        ExpandedContainer.Width = handleWidth;
+        ExpandedContainer.Visibility = Visibility.Visible;
+        ExpandedContentGrid.Opacity = 0.0;
+
+        Width = targetWindowWidth;
+        WindowHelper.SetWindowBoundsDip(_hwnd, rightEdge - targetWindowWidth, Top, targetWindowWidth, Height);
+
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var containerWidthAnim = new DoubleAnimation(handleWidth, targetContainerWidth, TimeSpan.FromMilliseconds(200))
+        {
+            EasingFunction = ease
+        };
+        var itemsOpacityAnim = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(180))
+        {
+            EasingFunction = ease
+        };
+
+        containerWidthAnim.Completed += (_, _) =>
+        {
+            // 1. Clear animation and restore target/auto width
+            ExpandedContainer.BeginAnimation(WidthProperty, null);
+            ExpandedContainer.Width = double.NaN;
+
+            ExpandedContentGrid.BeginAnimation(OpacityProperty, null);
+            ExpandedContentGrid.Opacity = 1.0;
+
+            // 2. Restore SizeToContent and update layout immediately
+            SizeToContent = SizeToContent.Width;
+            UpdateLayout();
+
+            // 3. Keep right edge locked if ActualWidth differs by >= 0.5px from targetWindowWidth
+            double finalWidth = ActualWidth > 0 ? ActualWidth : targetWindowWidth;
+            if (Math.Abs(finalWidth - targetWindowWidth) >= 0.5)
+            {
+                WindowHelper.SetWindowBoundsDip(_hwnd, rightEdge - finalWidth, Top, finalWidth, Height);
+            }
+
+            ExpandedContainer.ClipToBounds = false;
+            _isAnimatingCollapse = false;
+        };
+
+        ExpandedContainer.BeginAnimation(WidthProperty, containerWidthAnim);
+        ExpandedContentGrid.BeginAnimation(OpacityProperty, itemsOpacityAnim);
+    }
+
+    private void ApplyCollapsedHandleStyle()
+    {
+        bool lightBg = IsLightDockBackground();
+
+        if (_config.CollapsedStyle == "Bar")
+        {
+            CollapsedArrowText.Visibility = Visibility.Collapsed;
+            CollapsedBarVisual.Visibility = Visibility.Visible;
+            CollapsedBarVisual.BeginAnimation(WidthProperty, null);
+            CollapsedBarVisual.Width = 6;
+            if (lightBg)
+            {
+                CollapsedBarVisual.Background = new SolidColorBrush(Color.FromArgb(0xCC, 0x1E, 0x20, 0x25));
+                CollapsedBarVisual.BorderBrush = new SolidColorBrush(Color.FromArgb(0x66, 0x00, 0x00, 0x00));
+            }
+            else
+            {
+                CollapsedBarVisual.Background = CreateColorBrush(
+                    _config.DockBackgroundColor,
+                    Math.Max(0.85, _config.DockBackgroundOpacity),
+                    minAlpha: 215);
+                CollapsedBarVisual.BorderBrush = new SolidColorBrush(Color.FromArgb(0x77, 0xFF, 0xFF, 0xFF));
+            }
+
+            CollapsedHandleBorder.Width = 14;
+            CollapsedHandleBorder.Height = 42;
+            CollapsedHandleBorder.Margin = new Thickness(0, 0, HorizontalOverflowMargin, 3);
+            CollapsedHandleBorder.CornerRadius = new CornerRadius(7);
+            CollapsedHandleBorder.BorderThickness = new Thickness(0);
+            CollapsedHandleBorder.Background = new SolidColorBrush(Color.FromArgb(0x01, 0x00, 0x00, 0x00));
+        }
+        else
+        {
+            CollapsedArrowText.Visibility = Visibility.Visible;
+            CollapsedArrowText.Foreground = lightBg
+                ? new SolidColorBrush(Color.FromArgb(0xCC, 0x1E, 0x1E, 0x1E))
+                : new SolidColorBrush(Color.FromArgb(0xF3, 0xF3, 0xF4, 0xF6));
+
+            CollapsedBarVisual.Visibility = Visibility.Collapsed;
+            CollapsedHandleBorder.Width = 26;
+            CollapsedHandleBorder.Height = 42;
+            CollapsedHandleBorder.Margin = new Thickness(0, 0, HorizontalOverflowMargin, 3);
+            CollapsedHandleBorder.CornerRadius = new CornerRadius(10);
+            CollapsedHandleBorder.BorderThickness = new Thickness(1);
+            CollapsedHandleBorder.BorderBrush = lightBg
+                ? new SolidColorBrush(Color.FromArgb(0x33, 0x00, 0x00, 0x00))
+                : new SolidColorBrush(Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF));
+            CollapsedHandleBorder.Background = _config.DockBackgroundOpacity > 0.05
+                ? CreateColorBrush(_config.DockBackgroundColor, Math.Max(0.82, _config.DockBackgroundOpacity), minAlpha: 1)
+                : new SolidColorBrush(Color.FromArgb(0xCC, 0x1E, 0x20, 0x25));
+        }
+
+        if (_isCollapsed && !_isAnimatingCollapse)
+        {
+            double rightEdge = Left + (ActualWidth > 0 ? ActualWidth : Width);
+            double handleWidth = _config.CollapsedStyle == "Bar" ? 14.0 : 26.0;
+            double collapsedWindowWidth = handleWidth + HorizontalOverflowMargin + 4.0;
+            double targetLeft = rightEdge - collapsedWindowWidth;
+            if (Math.Abs(targetLeft - Left) > 2.0 || Math.Abs(collapsedWindowWidth - ActualWidth) > 2.0)
+            {
+                WindowHelper.SetWindowBoundsDip(_hwnd, targetLeft, Top, collapsedWindowWidth, Height);
+            }
+        }
+    }
+
+    private void CollapseButtonSlot_MouseEnter(object sender, MouseEventArgs e)
+    {
+        CollapseButtonSlot.Background = GetHoverHighlightBrush();
+        CollapseArrowText.Foreground = IsLightDockBackground()
+            ? Brushes.Black
+            : Brushes.White;
+    }
+
+    private void CollapseButtonSlot_MouseLeave(object sender, MouseEventArgs e)
+    {
+        CollapseButtonSlot.Background = Brushes.Transparent;
+        CollapseArrowText.Foreground = IsLightDockBackground()
+            ? new SolidColorBrush(Color.FromArgb(0xCC, 0x1E, 0x1E, 0x1E))
+            : new SolidColorBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF));
+    }
+
+    private void CollapseButtonSlot_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if ((Keyboard.Modifiers & ModifierKeys.Alt) == ModifierKeys.Alt) return;
+        e.Handled = true;
+        ManualCollapseToolbar();
+    }
+
+    private void CollapsedHandle_MouseEnter(object sender, MouseEventArgs e)
+    {
+        if (_config.CollapsedStyle == "Bar")
+        {
+            CollapsedBarVisual.Background = new SolidColorBrush(Color.FromArgb(0xEC, 0x38, 0xBD, 0xF8));
+            CollapsedBarVisual.BorderBrush = IsLightDockBackground()
+                ? new SolidColorBrush(Color.FromArgb(0xAA, 0x00, 0x00, 0x00))
+                : new SolidColorBrush(Color.FromArgb(0xAA, 0xFF, 0xFF, 0xFF));
+            var growAnim = new DoubleAnimation(8.0, TimeSpan.FromMilliseconds(120))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            CollapsedBarVisual.BeginAnimation(WidthProperty, growAnim);
+        }
+        else if (IsLightDockBackground())
+        {
+            CollapsedHandleBorder.Background = new SolidColorBrush(Color.FromArgb(0xEE, 0xE5, 0xE7, 0xEB));
+            CollapsedArrowText.Foreground = Brushes.Black;
+        }
+        else
+        {
+            CollapsedHandleBorder.Background = new SolidColorBrush(Color.FromArgb(0xEE, 0x2D, 0x32, 0x3C));
+            CollapsedArrowText.Foreground = Brushes.White;
+        }
+    }
+
+    private void CollapsedHandle_MouseLeave(object sender, MouseEventArgs e)
+    {
+        ApplyCollapsedHandleStyle();
+    }
+
+    private void CollapsedHandle_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if ((Keyboard.Modifiers & ModifierKeys.Alt) == ModifierKeys.Alt) return;
+        e.Handled = true;
+        ManualExpandToolbar();
     }
 
     #endregion

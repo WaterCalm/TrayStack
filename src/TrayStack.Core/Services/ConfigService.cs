@@ -65,6 +65,7 @@ public sealed class ConfigService
         config.FloatingHoverOpacity = Math.Clamp(config.FloatingHoverOpacity, 0.2, 1.0);
         if (string.IsNullOrWhiteSpace(config.DockBackgroundColor)) config.DockBackgroundColor = "#1E2025";
         if (string.IsNullOrWhiteSpace(config.HoverHighlightColor)) config.HoverHighlightColor = "#FFFFFF";
+        if (config.CollapsedStyle is not ("Arrow" or "Bar")) config.CollapsedStyle = "Arrow";
 
         if (config.Folders.Count == 0)
         {

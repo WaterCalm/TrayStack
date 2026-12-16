@@ -184,6 +184,12 @@ public partial class SettingsWindow : Window
             new ChoiceItem<QuickActionType>("显示/恢复桌面 (Win+D)", QuickActionType.ToggleDesktop),
             new ChoiceItem<QuickActionType>("自定义命令/脚本", QuickActionType.CustomCommand)
         };
+
+        CollapsedStyleCombo.ItemsSource = new[]
+        {
+            new ChoiceItem<string>("左箭头小图标", "Arrow"),
+            new ChoiceItem<string>("极细呼吸竖条", "Bar")
+        };
     }
 
     private void LoadSettingsToUI()
@@ -215,8 +221,7 @@ public partial class SettingsWindow : Window
         UpdateFloatingControlsVisibility();
 
         AutoDockWidthCheck.IsChecked = _config.AutoDockWidth;
-        ManualDockWidthSlider.Value = _config.ManualDockWidth;
-        ManualDockWidthText.Text = $"{_config.ManualDockWidth:0}";
+        SyncManualDockWidthMinimum();
         ManualDockWidthSlider.IsEnabled = !_config.AutoDockWidth;
 
         IconSizeSlider.Value = _config.IconSize;
@@ -237,6 +242,11 @@ public partial class SettingsWindow : Window
         ShowHoverLabelCheck.IsChecked = _config.ShowHoverLabel;
 
         UpdateColorControlsFromConfig();
+
+        ShowCollapseButtonCheck.IsChecked = _config.ShowCollapseButton;
+        MiddleClickCollapseCheck.IsChecked = _config.EnableMiddleClickCollapse;
+        AutoCollapseOnOverlapCheck.IsChecked = _config.AutoCollapseOnTaskbarOverlap;
+        SelectComboValue(CollapsedStyleCombo, _config.CollapsedStyle);
 
         StartupCheck.IsChecked = StartupService.IsEnabled();
     }
@@ -277,10 +287,26 @@ public partial class SettingsWindow : Window
         combo.SelectedIndex = -1;
     }
 
+    private void SyncManualDockWidthMinimum()
+    {
+        double minWidth = _dockBarWindow.GetMinimumContentWidth();
+        WithLoadingGuard(() =>
+        {
+            ManualDockWidthSlider.Minimum = minWidth;
+            if (_config.ManualDockWidth < minWidth)
+            {
+                _config.ManualDockWidth = minWidth;
+            }
+            ManualDockWidthSlider.Value = _config.ManualDockWidth;
+            ManualDockWidthText.Text = $"{_config.ManualDockWidth:0}";
+        });
+    }
+
     private void SaveAndSyncDock()
     {
         _configService.Save(_config);
         _dockBarWindow.ApplyConfigChanges();
+        SyncManualDockWidthMinimum();
     }
 
     private void OnDockOffsetChanged(double newOffset)
@@ -1183,6 +1209,7 @@ public partial class SettingsWindow : Window
         if (_isLoading) return;
         _config.AutoDockWidth = AutoDockWidthCheck.IsChecked == true;
         ManualDockWidthSlider.IsEnabled = !_config.AutoDockWidth;
+        SyncManualDockWidthMinimum();
         SaveAndSyncDock();
     }
 
@@ -1363,6 +1390,19 @@ public partial class SettingsWindow : Window
         StartupService.SetEnabled(StartupCheck.IsChecked == true);
     }
 
+    private void CollapseSettings_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_isLoading) return;
+        _config.ShowCollapseButton = ShowCollapseButtonCheck.IsChecked == true;
+        _config.EnableMiddleClickCollapse = MiddleClickCollapseCheck.IsChecked == true;
+        _config.AutoCollapseOnTaskbarOverlap = AutoCollapseOnOverlapCheck.IsChecked == true;
+        if (CollapsedStyleCombo.SelectedItem is ChoiceItem<string> styleChoice)
+        {
+            _config.CollapsedStyle = styleChoice.Value;
+        }
+        SaveAndSyncDock();
+    }
+
     #endregion
 
     #region Reset Handlers
@@ -1399,8 +1439,7 @@ public partial class SettingsWindow : Window
         _config.AutoDockWidth = DefaultConfig.AutoDockWidth;
         _config.ManualDockWidth = DefaultConfig.ManualDockWidth;
         AutoDockWidthCheck.IsChecked = _config.AutoDockWidth;
-        ManualDockWidthSlider.Value = _config.ManualDockWidth;
-        ManualDockWidthText.Text = $"{_config.ManualDockWidth:0}";
+        SyncManualDockWidthMinimum();
         ManualDockWidthSlider.IsEnabled = !_config.AutoDockWidth;
     });
 

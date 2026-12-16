@@ -20,6 +20,7 @@
         DragEnter="Window_DragEnter"
         DragLeave="Window_DragLeave"
         Drop="Window_Drop"
+        PreviewMouseDown="Window_PreviewMouseDown"
         PreviewMouseLeftButtonDown="Window_PreviewMouseLeftButtonDown"
         PreviewMouseMove="Window_PreviewMouseMove"
         PreviewMouseLeftButtonUp="Window_PreviewMouseLeftButtonUp"
@@ -29,6 +30,7 @@
     <Grid x:Name="RootGrid"
           Height="116"
           VerticalAlignment="Bottom"
+          HorizontalAlignment="Stretch"
           ClipToBounds="False"
           ContextMenuOpening="DockBar_ContextMenuOpening">
         <Grid.ContextMenu>
@@ -46,11 +48,12 @@
                 <MenuItem x:Name="ExitMenuItem" Header="退出程序" Click="ExitApp_Click"/>
             </ContextMenu>
         </Grid.ContextMenu>
-        <Grid VerticalAlignment="Bottom"
-              HorizontalAlignment="Center"
+        <Grid x:Name="ExpandedContainer"
+              VerticalAlignment="Bottom"
+              HorizontalAlignment="Right"
               Margin="24,0,24,3"
               Height="42"
-              ClipToBounds="False">
+              ClipToBounds="True">
 
             <!-- Sibling Capsule Background Layer (never clips overflowing icons) -->
             <Border x:Name="DockBarPillBorder"
@@ -61,48 +64,122 @@
                     Background="#01000000"
                     ClipToBounds="False"/>
 
-            <!-- Foreground Icon Container -->
-            <StackPanel x:Name="DockItemsPanel"
-                        Orientation="Horizontal"
-                        Height="42"
-                        HorizontalAlignment="Center"
-                        VerticalAlignment="Center"
-                        Margin="6,0"
-                        ClipToBounds="False">
+            <!-- Foreground 2-Column Content: Left-pinned Collapse Arrow + Centered Icons -->
+            <Grid x:Name="ExpandedContentGrid"
+                  Height="42"
+                  HorizontalAlignment="Stretch"
+                  VerticalAlignment="Center"
+                  ClipToBounds="False">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
 
-                <!-- Dynamic folder stack & Recycle Bin icons are inserted here in configured order -->
-
-                <!-- Smart Recycle Bin Icon -->
-                <Border x:Name="RecycleBinSlot"
-                        Width="40"
-                        Height="40"
+                <!-- Left Collapse Arrow Button (always pinned to far-left of pill) -->
+                <Border x:Name="CollapseButtonSlot"
+                        Grid.Column="0"
+                        Width="18"
+                        Height="34"
                         VerticalAlignment="Center"
-                        CornerRadius="8"
-                        Background="#01000000"
+                        HorizontalAlignment="Left"
+                        Margin="5,0,0,0"
+                        CornerRadius="6"
+                        Background="Transparent"
                         Cursor="Hand"
-                        AllowDrop="True"
-                        ClipToBounds="False"
-                        RenderTransformOrigin="0.5,1.0"
-                        MouseLeftButtonDown="RecycleBinSlot_MouseLeftButtonDown"
-                        MouseEnter="RecycleBinSlot_MouseEnter"
-                        MouseLeave="RecycleBinSlot_MouseLeave"
-                        DragEnter="RecycleBinSlot_DragEnter"
-                        DragOver="RecycleBinSlot_DragOver"
-                        DragLeave="RecycleBinSlot_DragLeave"
-                        Drop="RecycleBinSlot_Drop">
-                    <Border.RenderTransform>
-                        <ScaleTransform x:Name="RecycleBinScale" ScaleX="1" ScaleY="1"/>
-                    </Border.RenderTransform>
-                    <Image x:Name="RecycleBinIcon"
-                           Width="28"
-                           Height="28"
-                           HorizontalAlignment="Center"
-                           VerticalAlignment="Center"
-                           RenderOptions.BitmapScalingMode="HighQuality"/>
+                        MouseEnter="CollapseButtonSlot_MouseEnter"
+                        MouseLeave="CollapseButtonSlot_MouseLeave"
+                        MouseLeftButtonUp="CollapseButtonSlot_MouseLeftButtonUp">
+                    <TextBlock x:Name="CollapseArrowText"
+                               Text="›"
+                               FontSize="15"
+                               FontWeight="SemiBold"
+                               Foreground="#CCFFFFFF"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               Margin="0,-2,0,0"/>
                 </Border>
 
-            </StackPanel>
+                <StackPanel x:Name="DockItemsPanel"
+                            Grid.Column="1"
+                            Orientation="Horizontal"
+                            Height="42"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Margin="6,0"
+                            ClipToBounds="False">
+
+                    <!-- Dynamic folder stack & Recycle Bin icons are inserted here in configured order -->
+
+                    <!-- Smart Recycle Bin Icon -->
+                    <Border x:Name="RecycleBinSlot"
+                            Width="40"
+                            Height="40"
+                            VerticalAlignment="Center"
+                            CornerRadius="8"
+                            Background="#01000000"
+                            Cursor="Hand"
+                            AllowDrop="True"
+                            ClipToBounds="False"
+                            RenderTransformOrigin="0.5,1.0"
+                            MouseLeftButtonDown="RecycleBinSlot_MouseLeftButtonDown"
+                            MouseEnter="RecycleBinSlot_MouseEnter"
+                            MouseLeave="RecycleBinSlot_MouseLeave"
+                            DragEnter="RecycleBinSlot_DragEnter"
+                            DragOver="RecycleBinSlot_DragOver"
+                            DragLeave="RecycleBinSlot_DragLeave"
+                            Drop="RecycleBinSlot_Drop">
+                        <Border.RenderTransform>
+                            <ScaleTransform x:Name="RecycleBinScale" ScaleX="1" ScaleY="1"/>
+                        </Border.RenderTransform>
+                        <Image x:Name="RecycleBinIcon"
+                               Width="28"
+                               Height="28"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               RenderOptions.BitmapScalingMode="HighQuality"/>
+                    </Border>
+
+                </StackPanel>
+            </Grid>
         </Grid>
+
+        <!-- Collapsed State Handle (strictly anchored to right edge, no native ToolTip) -->
+        <Border x:Name="CollapsedHandleBorder"
+                Visibility="Collapsed"
+                Width="26"
+                Height="42"
+                VerticalAlignment="Bottom"
+                HorizontalAlignment="Right"
+                Margin="0,0,24,3"
+                CornerRadius="10"
+                Background="#CC1E2025"
+                BorderBrush="#33FFFFFF"
+                BorderThickness="1"
+                Cursor="Hand"
+                MouseEnter="CollapsedHandle_MouseEnter"
+                MouseLeave="CollapsedHandle_MouseLeave"
+                MouseLeftButtonUp="CollapsedHandle_MouseLeftButtonUp">
+            <Grid>
+                <TextBlock x:Name="CollapsedArrowText"
+                           Text="‹"
+                           FontSize="16"
+                           FontWeight="SemiBold"
+                           Foreground="#F3F4F6"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center"
+                           Margin="0,-2,0,0"/>
+                <Border x:Name="CollapsedBarVisual"
+                        Visibility="Collapsed"
+                        Width="6"
+                        Height="28"
+                        CornerRadius="3"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Background="#D91E2025"
+                        BorderBrush="#66FFFFFF"
+                        BorderThickness="1"/>
+            </Grid>
+        </Border>
 
         <!-- Floating Hover Name Label (higher ZIndex so 0px spacing overlays cleanly above zoomed icons) -->
         <Canvas Panel.ZIndex="100" IsHitTestVisible="False" ClipToBounds="False">
