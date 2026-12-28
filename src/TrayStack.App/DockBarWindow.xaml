@@ -53,7 +53,7 @@
               HorizontalAlignment="Right"
               Margin="24,0,24,3"
               Height="42"
-              ClipToBounds="True">
+              ClipToBounds="False">
 
             <!-- Sibling Capsule Background Layer (never clips overflowing icons) -->
             <Border x:Name="DockBarPillBorder"

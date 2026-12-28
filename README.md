@@ -73,7 +73,7 @@
 
 ## 📦 下载与运行
 
-1. 前往 [Releases 页面](https://github.com/WaterCalm/TrayStack/releases) 下载便携版压缩包（`TrayStack-v1.0.4-win-x64.zip`）并解压至任意独立文件夹运行。
+1. 前往 [Releases 页面](https://github.com/WaterCalm/TrayStack/releases) 下载便携版压缩包（`TrayStack-v1.0.5-win-x64.zip`）并解压至任意独立文件夹运行。
 2. 确保系统已安装 [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/en-us/download/dotnet/8.0)（如已安装可跳过）。
 3. 双击解压目录中的 `TrayStack.exe` 即可运行。
 
@@ -99,6 +99,14 @@ dotnet publish src/TrayStack.App/TrayStack.App.csproj -c Release -r win-x64 --se
 ---
 
 ## 📝 更新日志
+
+### v1.0.5
+
+* **修复**：移除工具栏展开容器（`ExpandedContainer`）的 `ClipToBounds` 裁剪限制，修复大尺寸图标或拖拽文件至回收站触发放大动效时顶部/边缘被意外裁切的问题。
+* **修复**：重构前台置顶窗口避让判定逻辑（`ShouldYieldToForegroundWindow`）：
+  * 置顶窗口（`WS_EX_TOPMOST`）仅在实际与工具栏区域发生重叠时才触发避让，解决开启置顶小窗（如画中画、便签、置顶工具等）时工具栏被任务栏遮挡消失的问题。
+  * 增加 Windows Shell 系统面板进程白名单（开始菜单、系统搜索、托盘/控制中心等），打开系统面板时不再误触发工具栏避让。
+  * 为全屏窗口检测增加 `2px` 边界容差，兼容无边框全屏应用与高 DPI 取整误差。
 
 ### v1.0.4
 

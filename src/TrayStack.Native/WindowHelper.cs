@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -17,6 +18,7 @@ public static class WindowHelper
     private const long WS_EX_NOACTIVATE = 0x08000000L;
 
     private const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
+    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 
     private static readonly IntPtr HWND_TOPMOST = new(-1);
     private const uint SWP_NOSIZE = 0x0001;
@@ -55,6 +57,17 @@ public static class WindowHelper
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr GetModuleHandle(string? lpModuleName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, uint dwProcessId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
 
     private delegate void WinEventDelegate(
         IntPtr hWinEventHook,
@@ -289,10 +302,14 @@ public static class WindowHelper
             }
         }
 
-        long exStyle = GetWindowLongPtr(fgHwnd, GWL_EXSTYLE).ToInt64();
-        if ((exStyle & WS_EX_TOPMOST) != 0)
+        string? procName = GetProcessName(fgPid);
+        if (procName != null && (
+            procName.Equals("StartMenuExperienceHost", StringComparison.OrdinalIgnoreCase) ||
+            procName.Equals("SearchHost", StringComparison.OrdinalIgnoreCase) ||
+            procName.Equals("SearchApp", StringComparison.OrdinalIgnoreCase) ||
+            procName.Equals("ShellExperienceHost", StringComparison.OrdinalIgnoreCase)))
         {
-            return true;
+            return false;
         }
 
         if (GetWindowRect(fgHwnd, out RECT fgRect))
@@ -301,11 +318,24 @@ public static class WindowHelper
             var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
             if (hMonitor != IntPtr.Zero && GetMonitorInfo(hMonitor, ref mi))
             {
-                bool coversScreen = fgRect.Left <= mi.rcMonitor.Left &&
-                                    fgRect.Top <= mi.rcMonitor.Top &&
-                                    fgRect.Right >= mi.rcMonitor.Right &&
-                                    fgRect.Bottom >= mi.rcMonitor.Bottom;
+                bool coversScreen = fgRect.Left <= mi.rcMonitor.Left + 2 &&
+                                    fgRect.Top <= mi.rcMonitor.Top + 2 &&
+                                    fgRect.Right >= mi.rcMonitor.Right - 2 &&
+                                    fgRect.Bottom >= mi.rcMonitor.Bottom - 2;
                 if (coversScreen)
+                {
+                    return true;
+                }
+            }
+
+            long exStyle = GetWindowLongPtr(fgHwnd, GWL_EXSTYLE).ToInt64();
+            if ((exStyle & WS_EX_TOPMOST) != 0 && GetWindowRect(dockHwnd, out RECT dockRect))
+            {
+                bool overlapsDock = fgRect.Left < dockRect.Right &&
+                                    fgRect.Right > dockRect.Left &&
+                                    fgRect.Top < dockRect.Bottom &&
+                                    fgRect.Bottom > dockRect.Top;
+                if (overlapsDock)
                 {
                     return true;
                 }
@@ -313,6 +343,28 @@ public static class WindowHelper
         }
 
         return false;
+    }
+
+    private static string? GetProcessName(uint pid)
+    {
+        if (pid == 0) return null;
+        IntPtr hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (hProcess == IntPtr.Zero) return null;
+
+        try
+        {
+            var sb = new StringBuilder(260);
+            uint size = (uint)sb.Capacity;
+            if (QueryFullProcessImageName(hProcess, 0, sb, ref size))
+            {
+                return Path.GetFileNameWithoutExtension(sb.ToString());
+            }
+            return null;
+        }
+        finally
+        {
+            CloseHandle(hProcess);
+        }
     }
 
     /// <summary>
